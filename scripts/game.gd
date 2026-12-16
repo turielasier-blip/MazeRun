@@ -205,6 +205,7 @@ func _unlock_hero() -> void:
 
 func _start_run() -> void:
 	if not unlocked.has(hero_id): _toast("Unlock this operative first"); return
+	_close_modal()
 	_clear_run()
 	var c: Dictionary = D.hero(hero_id)
 	stats = {"max_hp":c.hp, "speed":c.speed, "armor":c.armor, "damage":c.damage, "rate":1.0, "crit":c.crit, "pierce":0, "magnet":120.0, "regen":0.0, "shots":1}

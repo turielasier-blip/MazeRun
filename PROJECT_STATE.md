@@ -7,6 +7,7 @@
 ## Sistemas
 - 40 operativos, 10 biomas, 10 perfiles de armas, ocho tipos de enemigos y jefes escalables.
 - Movimiento teclado/táctil, autoataque, XP, mejoras, drops, moneda persistente, pausa y derrota.
+- Reintentar una partida cierra la capa de derrota antes de reiniciar.
 - Desenlace al completar la ronda 50: menú o modo infinito desde ronda 51.
 
 ## Validación y entrega
