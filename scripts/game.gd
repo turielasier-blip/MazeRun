@@ -1,925 +1,718 @@
-extends Node3D
-## Core runtime: procedural arena, survival loop, UI and persistent meta progression.
-
-const Data = preload("res://scripts/game_data.gd")
-const TouchStickScript = preload("res://scripts/touch_stick.gd")
-const ARENA := 25.0
-const SAVE_PATH := "user://mazerun_profile.cfg"
+extends Node2D
+## Ashfall is a compact, data-driven arena survivor. The world is drawn in _draw;
+## menus and HUD are native Controls so they stay readable at different sizes.
+const D = preload("res://scripts/game_data.gd")
+const SAVE_PATH := "user://ashfall_profile.cfg"
+const VIEW := Vector2(1280.0, 720.0)
+const CENTER := Vector2(640.0, 360.0)
 
 var rng := RandomNumberGenerator.new()
-var save := ConfigFile.new()
+var state := "menu"
+var hero_id := 0
+var biome_id := 0
 var coins := 0
 var unlocked: Array[int] = [0]
-var selected_character := 0
-var selected_map := 0
-var run_weapon := ""
-var player: CharacterBody3D
-var camera: Camera3D
-var world_root: Node3D
-var enemy_root: Node3D
-var pickup_root: Node3D
-var effect_root: Node3D
-var hud: CanvasLayer
-var menu_root: Control
-var overlay: Control
-var status_label: Label
-var wave_label: Label
-var health_bar: ProgressBar
-var xp_bar: ProgressBar
-var coin_label: Label
-var timer_label: Label
-var selected_info: Label
-var character_grid: GridContainer
-var touch_stick: Control
-var enemies: Array[Dictionary] = []
-var pickups: Array[Dictionary] = []
-var effects: Array[Dictionary] = []
-var stats := {"max_hp":100.0,"damage":12.0,"attack_speed":1.0,"move_speed":8.0,"armor":0.0,"crit":0.05,"range":1.0,"magnet":4.0,"xp_gain":1.0,"regen":0.0,"luck":0.0}
-var hp := 100.0
-var xp := 0.0
-var xp_needed := 8.0
-var level := 1
-var round_number := 1
-var wave_time := 55.0
-var elapsed := 0.0
-var spawn_clock := 0.0
-var attack_clock := 0.0
-var contact_clock := 0.0
+var round_no := 1
+var level_no := 1
+var infinite := false
+var round_time := 40.0
+var run_elapsed := 0.0
+var spawn_timer := 0.0
 var boss_spawned := false
-var infinite_mode := false
-var run_active := false
-var xp_multiplier := 1.0
-var coin_multiplier := 1.0
-var xp_boost_timer := 0.0
-var coin_boost_timer := 0.0
-var rng_seed := 0
+var boss_alive := false
+var kills := 0
+var xp := 0.0
+var xp_goal := 12.0
+var hp := 100.0
+var hero_pos := CENTER
+var hero_vel := Vector2.ZERO
+var facing := Vector2.RIGHT
+var walk_time := 0.0
+var attack_timer := 0.0
+var hurt_timer := 0.0
+var xp_boost := 0.0
+var coin_boost := 0.0
+var magnet_active := 0.0
+var stats: Dictionary = {}
+var weapons: Array[Dictionary] = []
+var enemies: Array[Dictionary] = []
+var shots: Array[Dictionary] = []
+var enemy_shots: Array[Dictionary] = []
+var pickups: Array[Dictionary] = []
+var particles: Array[Dictionary] = []
+var floaters: Array[Dictionary] = []
+var clock := 0.0
+var shake := 0.0
+var render_offset := Vector2.ZERO
+var mouse_fire := false
+var touch_move_id := -1
+var touch_move_origin := Vector2.ZERO
+var touch_move := Vector2.ZERO
+var screen: Control
+var menu_page: Control
+var hud: Control
+var modal: Control
+var hero_info: Label
+var coins_label: Label
+var wave_label: Label
+var hp_bar: ProgressBar
+var xp_bar: ProgressBar
+var boss_bar: ProgressBar
+var boss_panel: PanelContainer
+var weapon_label: Label
+var message_label: Label
+var rerolls := 1
 
 func _ready() -> void:
 	rng.randomize()
-	_load_save()
-	_build_world()
-	_build_hud()
-	_show_main_menu()
+	_setup_input()
+	_load_profile()
+	_build_interface()
+	_show_menu()
+	set_process(true)
+
+func _setup_input() -> void:
+	for action in ["move_left", "move_right", "move_up", "move_down"]:
+		if not InputMap.has_action(action): InputMap.add_action(action)
+	var keys := {"move_left":[KEY_A, KEY_LEFT], "move_right":[KEY_D, KEY_RIGHT], "move_up":[KEY_W, KEY_UP], "move_down":[KEY_S, KEY_DOWN]}
+	for action in keys:
+		if InputMap.action_get_events(action).is_empty():
+			for code in keys[action]:
+				var ev := InputEventKey.new(); ev.physical_keycode = code; InputMap.action_add_event(action, ev)
 
 func _process(delta: float) -> void:
-	if not run_active:
-		_update_effects(delta)
-		return
-	_update_run(delta)
-
-func _physics_process(delta: float) -> void:
-	if not run_active or player == null:
-		return
-	var direction := Vector3.ZERO
-	direction.x = Input.get_action_strength("move_right") - Input.get_action_strength("move_left")
-	direction.z = Input.get_action_strength("move_back") - Input.get_action_strength("move_forward")
-	if touch_stick != null and touch_stick.visible:
-		var touch_direction: Vector2 = touch_stick.get_vector()
-		if touch_direction.length_squared() > 0.02:
-			direction = Vector3(touch_direction.x, 0.0, -touch_direction.y)
-	if direction.length_squared() > 1.0:
-		direction = direction.normalized()
-	player.velocity.x = direction.x * float(stats.move_speed)
-	player.velocity.z = direction.z * float(stats.move_speed)
-	player.move_and_slide()
-	player.global_position.x = clampf(player.global_position.x, -ARENA + 1.2, ARENA - 1.2)
-	player.global_position.z = clampf(player.global_position.z, -ARENA + 1.2, ARENA - 1.2)
-	if direction.length_squared() > 0.01:
-		player.rotation.y = atan2(direction.x, direction.z)
-	camera.global_position = camera.global_position.lerp(player.global_position + Vector3(0, 27, 24), 1.0 - exp(-delta * 3.2))
-	camera.look_at(player.global_position)
-
-func _update_run(delta: float) -> void:
-	elapsed += delta
-	spawn_clock -= delta
-	attack_clock -= delta
-	contact_clock -= delta
-	xp_boost_timer = maxf(0.0, xp_boost_timer - delta)
-	coin_boost_timer = maxf(0.0, coin_boost_timer - delta)
-	if coin_boost_timer <= 0.0:
-		coin_multiplier = 1.0
-	if float(stats.regen) > 0.0:
-		hp = minf(float(stats.max_hp), hp + float(stats.regen) * delta)
-	if spawn_clock <= 0.0:
-		spawn_clock = maxf(0.24, 1.25 - round_number * 0.025)
-		_spawn_enemy(false)
-		if round_number >= 4 and rng.randf() < minf(0.5, (round_number - 2) * 0.035):
-			_spawn_enemy(false)
-	if attack_clock <= 0.0:
-		attack_clock = 1.0 / maxf(0.2, float(stats.attack_speed))
-		_auto_attack()
-	_update_enemies(delta)
-	_update_pickups(delta)
-	_update_effects(delta)
-	wave_time -= delta
-	if wave_time <= 0.0:
-		_finish_round()
+	clock += delta
+	if state != "run": queue_redraw(); return
+	var dt := minf(delta, 0.05)
+	run_elapsed += dt
+	attack_timer = maxf(0.0, attack_timer - dt)
+	hurt_timer = maxf(0.0, hurt_timer - dt)
+	xp_boost = maxf(0.0, xp_boost - dt)
+	coin_boost = maxf(0.0, coin_boost - dt)
+	magnet_active = maxf(0.0, magnet_active - dt)
+	hp = minf(float(stats.max_hp), hp + float(stats.regen) * dt)
+	_update_player(dt)
+	_update_spawning(dt)
+	_update_enemies(dt)
+	_update_shots(dt)
+	_update_pickups(dt)
+	_update_particles(dt)
+	_update_floaters(dt)
+	_update_weapons(dt)
 	_update_hud()
+	shake = maxf(0.0, shake - dt * 30.0)
+	queue_redraw()
 
-func _build_world() -> void:
-	world_root = Node3D.new()
-	world_root.name = "GeneratedWorld"
-	add_child(world_root)
-	var env := WorldEnvironment.new()
-	var environment := Environment.new()
-	environment.background_mode = Environment.BG_SKY
-	var sky := Sky.new()
-	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color("#10182b")
-	sky_mat.sky_horizon_color = Color("#536881")
-	sky_mat.ground_bottom_color = Color("#111927")
-	sky_mat.ground_horizon_color = Color("#455363")
-	sky.sky_material = sky_mat
-	environment.sky = sky
-	environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	environment.ambient_light_color = Color("#8799b5")
-	environment.ambient_light_energy = 0.65
-	environment.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-	env.environment = environment
-	world_root.add_child(env)
-	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-52, -28, 0)
-	sun.light_energy = 1.15
-	sun.shadow_enabled = true
-	world_root.add_child(sun)
-	camera = Camera3D.new()
-	camera.current = true
-	camera.fov = 48.0
-	camera.position = Vector3(0, 27, 24)
-	camera.look_at(Vector3.ZERO)
-	world_root.add_child(camera)
-	enemy_root = Node3D.new()
-	enemy_root.name = "Enemies"
-	world_root.add_child(enemy_root)
-	pickup_root = Node3D.new()
-	pickup_root.name = "Pickups"
-	world_root.add_child(pickup_root)
-	effect_root = Node3D.new()
-	effect_root.name = "Effects"
-	world_root.add_child(effect_root)
-	_create_player()
-	_build_arena(0)
+func _input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode == KEY_ESCAPE:
+			if state == "run": _show_pause()
+			elif state == "pause": _resume()
+		elif event.keycode == KEY_R and state == "upgrade": _reroll_cards()
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		mouse_fire = event.pressed
+		if event.pressed and state == "run": _try_fire(true)
+	if event is InputEventScreenTouch and state == "run":
+		if event.pressed and event.position.x <= VIEW.x * .46 and touch_move_id < 0: touch_move_id = event.index; touch_move_origin = event.position; touch_move = Vector2.ZERO
+		elif event.pressed: _fire_toward(event.position, true)
+		elif event.index == touch_move_id: touch_move_id = -1; touch_move = Vector2.ZERO
+	if event is InputEventScreenDrag and state == "run":
+		if event.index == touch_move_id: touch_move = (event.position - touch_move_origin).limit_length(82.0) / 82.0
+		elif event.position.x > VIEW.x * .46: facing = (event.position - CENTER).normalized()
 
-func _create_player() -> void:
-	player = CharacterBody3D.new()
-	player.name = "Player"
-	var shape := CapsuleShape3D.new()
-	shape.radius = 0.55
-	shape.height = 1.65
-	var collider := CollisionShape3D.new()
-	collider.shape = shape
-	player.add_child(collider)
-	var body := MeshInstance3D.new()
-	var mesh := CapsuleMesh.new()
-	mesh.radius = 0.55
-	mesh.height = 1.65
-	body.mesh = mesh
-	body.position.y = 0.85
-	body.material_override = _material(Color("#5be0c3"), 0.2)
-	player.add_child(body)
-	var head := MeshInstance3D.new()
-	var head_mesh := SphereMesh.new()
-	head_mesh.radius = 0.34
-	head_mesh.height = 0.68
-	head.mesh = head_mesh
-	head.position = Vector3(0, 1.83, 0)
-	head.material_override = _material(Color("#ffe2bd"))
-	player.add_child(head)
-	var weapon := MeshInstance3D.new()
-	var weapon_mesh := BoxMesh.new()
-	weapon_mesh.size = Vector3(0.22, 0.2, 0.95)
-	weapon.mesh = weapon_mesh
-	weapon.position = Vector3(0, 1.0, -0.75)
-	weapon.material_override = _material(Color("#e9edf6"), 0.35, 0.0, 0.65)
-	player.add_child(weapon)
-	world_root.add_child(player)
-
-func _build_arena(map_index: int) -> void:
-	for child in world_root.get_children():
-		if child.name == "Arena":
-			child.queue_free()
-	var arena := Node3D.new()
-	arena.name = "Arena"
-	world_root.add_child(arena)
-	var map: Dictionary = Data.MAPS[map_index]
-	var floor_mesh := MeshInstance3D.new()
-	var plane := PlaneMesh.new()
-	plane.size = Vector2(ARENA * 2.0, ARENA * 2.0)
-	floor_mesh.mesh = plane
-	floor_mesh.material_override = _material(map.color)
-	floor_mesh.position.y = -0.08
-	arena.add_child(floor_mesh)
-	var grid_material := _material(map.accent.darkened(0.72), 0.78)
-	for line_index in range(-24, 25, 2):
-		var vertical_line := MeshInstance3D.new()
-		var vertical_mesh := BoxMesh.new()
-		vertical_mesh.size = Vector3(0.025, 0.012, ARENA * 2.0)
-		vertical_line.mesh = vertical_mesh
-		vertical_line.position = Vector3(line_index, -0.055, 0)
-		vertical_line.material_override = grid_material
-		arena.add_child(vertical_line)
-		var horizontal_line := MeshInstance3D.new()
-		var horizontal_mesh := BoxMesh.new()
-		horizontal_mesh.size = Vector3(ARENA * 2.0, 0.012, 0.025)
-		horizontal_line.mesh = horizontal_mesh
-		horizontal_line.position = Vector3(0, -0.055, line_index)
-		horizontal_line.material_override = grid_material
-		arena.add_child(horizontal_line)
-	for edge in range(4):
-		var wall := MeshInstance3D.new()
-		var wall_mesh := BoxMesh.new()
-		wall_mesh.size = Vector3(ARENA * 2.0, 1.1, 0.55) if edge < 2 else Vector3(0.55, 1.1, ARENA * 2.0)
-		wall.mesh = wall_mesh
-		wall.position = Vector3(0, 0.35, -ARENA) if edge == 0 else (Vector3(0, 0.35, ARENA) if edge == 1 else (Vector3(-ARENA, 0.35, 0) if edge == 2 else Vector3(ARENA, 0.35, 0)))
-		wall.material_override = _material(map.accent.darkened(0.4), 0.35)
-		arena.add_child(wall)
-	for i in range(26):
-		var x := rng.randf_range(-ARENA + 3, ARENA - 3)
-		var z := rng.randf_range(-ARENA + 3, ARENA - 3)
-		if Vector2(x, z).length() < 7.0:
-			continue
-		var prop := MeshInstance3D.new()
-		var choice := i % 3
-		if choice == 0:
-			var box := BoxMesh.new()
-			box.size = Vector3(rng.randf_range(1.0, 2.0), rng.randf_range(1.0, 3.2), rng.randf_range(1.0, 2.0))
-			prop.mesh = box
-			prop.position.y = box.size.y * 0.5
-		elif choice == 1:
-			var pillar := CylinderMesh.new()
-			pillar.top_radius = 0.45
-			pillar.bottom_radius = 0.8
-			pillar.height = rng.randf_range(1.4, 3.6)
-			prop.mesh = pillar
-			prop.position.y = pillar.height * 0.5
-		else:
-			var crystal := PrismMesh.new()
-			crystal.size = Vector3(1.0, rng.randf_range(1.5, 3.2), 1.0)
-			prop.mesh = crystal
-			prop.position.y = crystal.size.y * 0.5
-		prop.position.x = x
-		prop.position.z = z
-		prop.rotation.y = rng.randf_range(0.0, TAU)
-		prop.material_override = _material(map.accent.darkened(rng.randf_range(0.1, 0.5)), 0.3)
-		arena.add_child(prop)
+func _build_interface() -> void:
+	var layer := CanvasLayer.new(); add_child(layer)
+	screen = Control.new(); screen.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT); screen.mouse_filter = Control.MOUSE_FILTER_PASS; layer.add_child(screen)
+	menu_page = Control.new(); menu_page.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT); screen.add_child(menu_page)
+	hud = Control.new(); hud.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT); hud.visible = false; hud.mouse_filter = Control.MOUSE_FILTER_IGNORE; screen.add_child(hud)
+	_build_hud()
 
 func _build_hud() -> void:
-	hud = CanvasLayer.new()
-	add_child(hud)
-	menu_root = Control.new()
-	menu_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	hud.add_child(menu_root)
-	var bg := ColorRect.new()
-	bg.color = Color(0.025, 0.038, 0.065, 0.94)
-	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	menu_root.add_child(bg)
-	var header := _label(menu_root, "MAZERUN  /  RIFT SURVIVORS", 34, Color("#e9f1ff"))
-	header.position = Vector2(54, 35)
-	header.size = Vector2(680, 54)
-	var sub := _label(menu_root, "A procedural 3D arena survival game", 15, Color("#93a5c4"))
-	sub.position = Vector2(56, 83)
-	coin_label = _label(menu_root, "◈  0", 19, Color("#f5cb6b"))
-	coin_label.anchor_left = 1.0
-	coin_label.anchor_right = 1.0
-	coin_label.offset_left = -230
-	coin_label.offset_right = -50
-	coin_label.offset_top = 46
-	coin_label.offset_bottom = 78
-	_build_game_hud()
+	var top := _panel(hud, Rect2(22, 18, 455, 106), Color("#111b2b"))
+	var col := VBoxContainer.new(); col.position = Vector2(17, 12); col.add_theme_constant_override("separation", 7); top.add_child(col)
+	wave_label = _label(col, "WAVE 01   ·   LEVEL 01", 16, Color("#f1f3eb")); col.add_child(wave_label)
+	hp_bar = ProgressBar.new(); hp_bar.custom_minimum_size = Vector2(418, 17); hp_bar.show_percentage = false; _style_bar(hp_bar, Color("#f26778")); col.add_child(hp_bar)
+	xp_bar = ProgressBar.new(); xp_bar.custom_minimum_size = Vector2(418, 10); xp_bar.show_percentage = false; _style_bar(xp_bar, Color("#5be5ca")); col.add_child(xp_bar)
+	var right := _panel(hud, Rect2(0, 18, 240, 56), Color("#111b2b")); right.anchor_left = 1; right.anchor_right = 1; right.offset_left = -262; right.offset_right = -22
+	coins_label = _label(right, "✦  0", 19, Color("#ffd474")); coins_label.position = Vector2(14, 8); coins_label.size = Vector2(212, 40); coins_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER; right.add_child(coins_label)
+	weapon_label = _label(hud, "", 13, Color("#c1d0df")); weapon_label.position = Vector2(30, 134); weapon_label.size = Vector2(430, 30); hud.add_child(weapon_label)
+	boss_panel = _panel(hud, Rect2(0, 91, 500, 35), Color("#171a2a")); boss_panel.anchor_left = .5; boss_panel.anchor_right = .5; boss_panel.offset_left = -250; boss_panel.offset_right = 250; boss_panel.visible = false
+	boss_bar = ProgressBar.new(); boss_bar.position = Vector2(8, 7); boss_bar.size = Vector2(484, 20); boss_bar.show_percentage = false; _style_bar(boss_bar, Color("#fc597c")); boss_panel.add_child(boss_bar)
+	var pause := _button(hud, "Ⅱ", Vector2(0, 90), Vector2(48, 42), Color("#596d87")); pause.anchor_left = 1; pause.anchor_right = 1; pause.offset_left = -70; pause.offset_right = -22; pause.pressed.connect(_show_pause); hud.add_child(pause)
+	var help := _label(hud, "WASD / FLECHAS · MOVER      RATÓN / TOQUE · APUNTAR      ESC · PAUSA", 12, Color("#9eafbf")); help.anchor_left = .5; help.anchor_right = .5; help.anchor_top = 1; help.anchor_bottom = 1; help.offset_left = -380; help.offset_right = 380; help.offset_top = -32; help.offset_bottom = -10; help.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER; hud.add_child(help)
+	message_label = _label(hud, "", 18, Color("#ffffff")); message_label.anchor_left = .5; message_label.anchor_right = .5; message_label.anchor_top = .18; message_label.anchor_bottom = .18; message_label.offset_left = -260; message_label.offset_right = 260; message_label.offset_top = 0; message_label.offset_bottom = 30; message_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER; hud.add_child(message_label)
 
-func _build_game_hud() -> void:
-	var game_ui := Control.new()
-	game_ui.name = "GameHUD"
-	game_ui.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	hud.add_child(game_ui)
-	var top := PanelContainer.new()
-	top.position = Vector2(24, 20)
-	top.custom_minimum_size = Vector2(345, 122)
-	top.size = Vector2(345, 122)
-	game_ui.add_child(top)
-	var column := VBoxContainer.new()
-	column.add_theme_constant_override("separation", 7)
-	top.add_child(column)
-	wave_label = _label(column, "ROUND 01     WAVE 01", 18, Color("#edf3ff"))
-	wave_label.size = Vector2(310, 28)
-	status_label = _label(column, "Verdant Expanse  •  Scout", 13, Color("#90a4c5"))
-	status_label.size = Vector2(310, 24)
-	timer_label = _label(column, "00:55", 15, Color("#f3c96d"))
-	timer_label.size = Vector2(310, 26)
-	health_bar = ProgressBar.new()
-	health_bar.custom_minimum_size = Vector2(310, 14)
-	health_bar.show_percentage = false
-	health_bar.add_theme_stylebox_override("fill", _style(Color("#f06578")))
-	column.add_child(health_bar)
-	xp_bar = ProgressBar.new()
-	xp_bar.custom_minimum_size = Vector2(310, 9)
-	xp_bar.show_percentage = false
-	xp_bar.add_theme_stylebox_override("fill", _style(Color("#72d8c0")))
-	column.add_child(xp_bar)
-	var controls := _label(game_ui, "WASD / ARROWS  MOVE     •     AUTO ATTACK     •     ESC  PAUSE", 12, Color("#d0dbed"))
-	controls.anchor_left = 0.5
-	controls.anchor_right = 0.5
-	controls.offset_left = -290
-	controls.offset_right = 290
-	controls.offset_top = 20
-	controls.offset_bottom = 44
-	controls.size = Vector2(580, 24)
-	controls.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	var pause_button := _button(game_ui, "Ⅱ", Vector2.ZERO, Vector2(68, 54), Color("#354660"))
-	pause_button.anchor_left = 1.0
-	pause_button.anchor_right = 1.0
-	pause_button.offset_left = -92
-	pause_button.offset_right = -24
-	pause_button.offset_top = 20
-	pause_button.offset_bottom = 74
-	pause_button.pressed.connect(_pause_run)
-	pause_button.visible = OS.has_feature("android") or OS.has_feature("ios")
-	touch_stick = Control.new()
-	touch_stick.set_script(TouchStickScript)
-	touch_stick.size = Vector2(188, 188)
-	touch_stick.anchor_top = 1.0
-	touch_stick.anchor_bottom = 1.0
-	touch_stick.position = Vector2(34, -216)
-	game_ui.add_child(touch_stick)
-	touch_stick.visible = OS.has_feature("android") or OS.has_feature("ios")
-	game_ui.visible = false
-
-func _show_main_menu() -> void:
-	_run_active_set(false)
-	get_node("CanvasLayer/GameHUD").visible = false
-	_clear_children(menu_root, 4)
-	menu_root.visible = true
-	var panel := _panel(menu_root, Rect2(54, 142, 640, 692))
-	var title := _label(panel, "CHOOSE YOUR RUN", 22, Color("#eff4ff"))
-	title.position = Vector2(24, 20)
-	var map_title := _label(panel, "ARENA", 11, Color("#8fa5c9"))
-	map_title.position = Vector2(27, 66)
-	var map_select := OptionButton.new()
-	map_select.position = Vector2(25, 87)
-	map_select.custom_minimum_size = Vector2(570, 44)
-	map_select.size = Vector2(570, 44)
-	map_select.add_theme_font_size_override("font_size", 16)
-	for item in Data.MAPS:
-		map_select.add_item(item.name + "  —  " + item.subtitle)
-	map_select.select(selected_map)
-	map_select.item_selected.connect(func(index: int): selected_map = index; _update_character_info())
-	panel.add_child(map_select)
-	var char_title := _label(panel, "OPERATIVE  •  40 AVAILABLE", 11, Color("#8fa5c9"))
-	char_title.position = Vector2(27, 146)
-	var scroll := ScrollContainer.new()
-	scroll.position = Vector2(25, 171)
-	scroll.size = Vector2(580, 355)
-	panel.add_child(scroll)
-	character_grid = GridContainer.new()
-	character_grid.columns = 4
-	character_grid.add_theme_constant_override("h_separation", 8)
-	character_grid.add_theme_constant_override("v_separation", 8)
-	scroll.add_child(character_grid)
+func _show_menu() -> void:
+	state = "menu"; hud.visible = false; _clear(menu_page)
+	var shade := ColorRect.new(); shade.color = Color("#0b1120"); shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT); menu_page.add_child(shade)
+	var layout := VBoxContainer.new(); layout.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT); layout.offset_left = 36; layout.offset_right = -36; layout.offset_top = 22; layout.offset_bottom = -22; layout.add_theme_constant_override("separation", 14); menu_page.add_child(layout)
+	var header := HBoxContainer.new(); header.custom_minimum_size.y = 56; layout.add_child(header)
+	var brand := _label(header, "ASHFALL   /   RIFT SURVIVORS", 27, Color("#eef2ed")); brand.size_flags_horizontal = Control.SIZE_EXPAND_FILL; header.add_child(brand)
+	var wallet := _label(header, "✦  %d CREDITS" % coins, 17, Color("#ffd474")); wallet.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT; header.add_child(wallet)
+	var kicker := _label(layout, "CHOOSE YOUR RUNNER     ·     40 OPERATIVES     ·     10 BIOMES", 12, Color("#62e5ce")); layout.add_child(kicker)
+	var body := HBoxContainer.new(); body.size_flags_vertical = Control.SIZE_EXPAND_FILL; body.add_theme_constant_override("separation", 14); layout.add_child(body)
+	var roster_panel := _panel(body, Rect2(), Color("#121d2e")); roster_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL; roster_panel.size_flags_stretch_ratio = 1.15
+	var margin := _margins(roster_panel, 14); var roster := VBoxContainer.new(); roster.add_theme_constant_override("separation", 8); margin.add_child(roster)
+	var search := LineEdit.new(); search.placeholder_text = "Search operative or class..."; search.custom_minimum_size.y = 36; roster.add_child(search)
+	var scroll := ScrollContainer.new(); scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL; roster.add_child(scroll)
+	var grid := GridContainer.new(); grid.columns = 4; grid.add_theme_constant_override("h_separation", 6); grid.add_theme_constant_override("v_separation", 6); scroll.add_child(grid)
 	for i in range(40):
-		var character: Dictionary = Data.character(i)
-		var unlocked_now := unlocked.has(i)
-		var card := Button.new()
-		card.custom_minimum_size = Vector2(137, 64)
-		card.text = ("● " if unlocked_now else "🔒 ") + character.name
-		card.tooltip_text = character.tag + "  •  " + character.weapon + ("" if unlocked_now else "\nUnlock: " + str(character.unlock_cost) + " coins")
-		card.add_theme_font_size_override("font_size", 12)
-		card.add_theme_color_override("font_color", character.color if unlocked_now else Color("#8993a5"))
-		card.pressed.connect(func(): selected_character = i; _update_character_info())
-		character_grid.add_child(card)
-	var preview_panel := _panel(menu_root, Rect2(740, 142, 810, 276))
-	var map_info: Dictionary = Data.MAPS[selected_map]
-	var preview_title := _label(preview_panel, map_info.name.to_upper(), 19, map_info.accent)
-	preview_title.position = Vector2(22, 20)
-	var preview_desc := _label(preview_panel, map_info.subtitle + "\n\nSix procedural biomes • Dynamic lighting\nElite enemies and escalating boss encounters", 14, Color("#b9c9e2"))
-	preview_desc.position = Vector2(22, 60)
-	preview_desc.size = Vector2(745, 150)
-	preview_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	var selection_panel := _panel(menu_root, Rect2(740, 438, 810, 396))
-	var roster_title := _label(selection_panel, "OPERATIVE PROFILE", 12, Color("#8fa5c9"))
-	roster_title.position = Vector2(23, 18)
-	selected_info = _label(selection_panel, "", 16, Color("#dce7fa"))
-	selected_info.position = Vector2(23, 52)
-	selected_info.size = Vector2(755, 215)
-	selected_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	var start := _button(menu_root, "DEPLOY  →", Vector2(740, 720), Vector2(250, 70), Color("#58d8bd"))
-	start.pressed.connect(_start_run)
-	var unlock_button := _button(menu_root, "UNLOCK OPERATIVE", Vector2(1007, 720), Vector2(275, 70), Color("#e6b95e"))
-	unlock_button.pressed.connect(_unlock_selected)
-	var quit := _button(menu_root, "QUIT", Vector2(1299, 720), Vector2(250, 70), Color("#37445d"))
-	quit.pressed.connect(func(): get_tree().quit())
-	_update_character_info()
-	_update_coin_label()
+		var c: Dictionary = D.hero(i)
+		var b := Button.new(); b.custom_minimum_size = Vector2(120, 45); b.text = ("%02d  %s" % [i + 1, c.name]) if unlocked.has(i) else ("🔒 %s" % c.name); b.tooltip_text = c.tagline; b.add_theme_font_size_override("font_size", 12); b.add_theme_color_override("font_color", c.color if unlocked.has(i) else Color("#778395")); b.add_theme_stylebox_override("normal", _style(Color("#202d42"), 7, Color("#354660"))); b.add_theme_stylebox_override("hover", _style(Color("#344761"), 7, Color("#67dcca"))); b.set_meta("query", ("%s %s" % [c.name, c.role]).to_lower())
+		var hid := i; b.pressed.connect(_select_hero.bind(hid)); grid.add_child(b)
+	search.text_changed.connect(_filter_roster.bind(grid)); _filter_roster("", grid)
+	var card := _panel(body, Rect2(), Color("#151f32")); card.custom_minimum_size.x = 390
+	var info_wrap := _margins(card, 18); var info := VBoxContainer.new(); info.add_theme_constant_override("separation", 8); info_wrap.add_child(info)
+	var portrait := Control.new(); portrait.custom_minimum_size = Vector2(300, 240); portrait.draw.connect(_draw_portrait.bind(portrait)); info.add_child(portrait)
+	var c: Dictionary = D.hero(hero_id)
+	var name := _label(info, c.name.to_upper(), 23, c.color); name.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER; info.add_child(name)
+	var role := _label(info, "%s   /   %s" % [c.role.to_upper(), c.weapon.name.to_upper()], 12, Color("#aabbd0")); role.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER; info.add_child(role)
+	hero_info = _label(info, "HP %d     SPEED %d     ARMOR %d     CRIT %d%%\n%s" % [int(c.hp), int(c.speed), int(c.armor), int(c.crit * 100), c.tagline], 12, Color("#d8e1e9")); hero_info.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER; hero_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART; info.add_child(hero_info)
+	var spacer := Control.new(); spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL; info.add_child(spacer)
+	var arena := HBoxContainer.new(); arena.alignment = BoxContainer.ALIGNMENT_CENTER; arena.add_theme_constant_override("separation", 12); layout.add_child(arena)
+	var prev := _button(arena, "‹", Vector2.ZERO, Vector2(40, 38), Color("#596d87")); prev.pressed.connect(_cycle_biome.bind(-1)); arena.add_child(prev)
+	var map := _label(arena, "%s    ·    %s" % [D.BIOMES[biome_id].name.to_upper(), D.BIOMES[biome_id].sub], 13, Color(D.BIOMES[biome_id].accent)); map.custom_minimum_size.x = 440; map.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER; map.vertical_alignment = VERTICAL_ALIGNMENT_CENTER; arena.add_child(map)
+	var next := _button(arena, "›", Vector2.ZERO, Vector2(40, 38), Color("#596d87")); next.pressed.connect(_cycle_biome.bind(1)); arena.add_child(next)
+	var footer := HBoxContainer.new(); footer.custom_minimum_size.y = 56; footer.alignment = BoxContainer.ALIGNMENT_END; footer.add_theme_constant_override("separation", 10); layout.add_child(footer)
+	var unlock_btn := _button(footer, "UNLOCK · %d" % c.cost, Vector2.ZERO, Vector2(190, 50), Color("#c28e43")); unlock_btn.disabled = unlocked.has(hero_id); unlock_btn.pressed.connect(_unlock_hero); footer.add_child(unlock_btn)
+	var play := _button(footer, "START RUN   →", Vector2.ZERO, Vector2(230, 50), Color("#43cdb5")); play.pressed.connect(_start_run); footer.add_child(play)
+	queue_redraw()
 
-func _update_character_info() -> void:
-	if selected_info == null or not is_instance_valid(selected_info):
-		return
-	var char_data: Dictionary = Data.character(selected_character)
-	var s: Dictionary = char_data.stats
-	var unlocked_now := unlocked.has(selected_character)
-	selected_info.text = "%s    /    %s\nSignature: %s\n\nMax health  %s     Damage  %+.0f%%     Attack speed  %+.0f%%\nMove speed  %+.0f%%     Armor  %+.0f     Crit  %+.0f%%     Range  %+.0f%%\n\n%s" % [char_data.name.to_upper(), char_data.tag, char_data.weapon, str(100 + int(s.get("max_hp", 0))), float(s.get("damage", 0)) * 100.0, float(s.get("attack_speed", 0)) * 100.0, float(s.get("move_speed", 0)) * 100.0, float(s.get("armor", 0)), float(s.get("crit", 0)) * 100.0, float(s.get("range", 0)) * 100.0, ("READY TO DEPLOY" if unlocked_now else "LOCKED  •  Cost: %d coins" % char_data.unlock_cost)]
-	selected_info.add_theme_color_override("font_color", char_data.color)
-	if menu_root != null:
-		for i in range(menu_root.get_child_count()):
-			var node: Node = menu_root.get_child(i)
-			if node is Panel and node.position == Vector2(740, 142):
-				for child in node.get_children():
-					if child is Label:
-						child.text = Data.MAPS[selected_map].name.to_upper()
-						child.add_theme_color_override("font_color", Data.MAPS[selected_map].accent)
+func _draw_portrait(control: Control) -> void:
+	var center := control.size * Vector2(.5, .52); var c: Dictionary = D.hero(hero_id); var tint: Color = c.color
+	control.draw_circle(center + Vector2(0, 12), 105, Color(tint, .08)); control.draw_arc(center + Vector2(0, 12), 90, clock * .12, clock * .12 + 4.5, 64, Color(tint, .46), 2)
+	control.draw_set_transform(center + Vector2(0, 85), 0, Vector2(68, 18)); control.draw_circle(Vector2.ZERO, 1, Color(0, 0, 0, .35)); control.draw_set_transform(Vector2.ZERO)
+	control.draw_colored_polygon(PackedVector2Array([center + Vector2(-60, 75), center + Vector2(-46, 7), center + Vector2(0, -22), center + Vector2(48, 8), center + Vector2(60, 75)]), Color("#263549"))
+	control.draw_circle(center + Vector2(0, 1), 44, tint.darkened(.18)); control.draw_circle(center + Vector2(0, -7), 37, tint)
+	control.draw_rect(Rect2(center + Vector2(-29, -15), Vector2(58, 18)), Color("#172333")); control.draw_rect(Rect2(center + Vector2(-26, -13), Vector2(51, 11)), Color("#9eeced"))
+	control.draw_circle(center + Vector2(-12, 12), 4, Color("#172333")); control.draw_circle(center + Vector2(12, 12), 4, Color("#172333")); control.draw_line(center + Vector2(42, 38), center + Vector2(95, 78), Color("#25303e"), 10); control.draw_line(center + Vector2(45, 37), center + Vector2(97, 77), tint.lightened(.2), 5)
 
-func _unlock_selected() -> void:
-	if unlocked.has(selected_character):
-		return
-	var price: int = Data.character(selected_character).unlock_cost
-	if coins < price:
-		_show_toast("Need %d more coins to unlock this operative." % (price - coins))
-		return
-	coins -= price
-	unlocked.append(selected_character)
-	_save_profile()
-	_show_main_menu()
-	selected_character = mini(selected_character, 39)
-	_update_character_info()
+func _select_hero(id: int) -> void:
+	hero_id = id; _show_menu()
+
+func _cycle_biome(dir: int) -> void:
+	biome_id = posmod(biome_id + dir, D.BIOMES.size()); _show_menu()
+
+func _filter_roster(query: String, grid: GridContainer) -> void:
+	var q := query.strip_edges().to_lower()
+	for child in grid.get_children(): child.visible = q.is_empty() or str(child.get_meta("query")).contains(q)
+
+func _unlock_hero() -> void:
+	var c: Dictionary = D.hero(hero_id)
+	if unlocked.has(hero_id): _toast("Operative already available"); return
+	if coins < int(c.cost): _toast("Not enough credits"); return
+	coins -= int(c.cost); unlocked.append(hero_id); _save_profile(); _show_menu()
 
 func _start_run() -> void:
-	if not unlocked.has(selected_character):
-		_show_toast("Unlock this operative before deployment.")
-		return
-	_clear_run_nodes()
-	var char_data: Dictionary = Data.character(selected_character)
-	# Every fresh run rolls one of the ten starter weapon families; the operative still
-	# keeps a signature affinity, reflected by their unique base stat trade-off.
-	run_weapon = Data.WEAPONS[rng.randi_range(0, Data.WEAPONS.size() - 1)]
-	stats = {"max_hp":100.0,"damage":12.0,"attack_speed":1.0,"move_speed":8.0,"armor":0.0,"crit":0.05,"range":1.0,"magnet":4.0,"xp_gain":1.0,"regen":0.0,"luck":0.0}
-	for key in char_data.stats:
-		if stats.has(key):
-			if key == "max_hp":
-				stats[key] = float(stats[key]) + float(char_data.stats[key])
-			elif key == "damage" or key == "attack_speed" or key == "move_speed" or key == "range" or key == "xp_gain":
-				stats[key] = float(stats[key]) * (1.0 + float(char_data.stats[key]))
-			else:
-				stats[key] = float(stats[key]) + float(char_data.stats[key])
-	match run_weapon:
-		"Ember Wand": stats.damage = float(stats.damage) * 1.12
-		"Frost Needle": stats.attack_speed = float(stats.attack_speed) * 1.28
-		"Arc Repeater": stats.attack_speed = float(stats.attack_speed) * 1.18
-		"Guard Axe": stats.range = float(stats.range) * 0.72; stats.damage = float(stats.damage) * 1.55
-		"Longshot": stats.range = float(stats.range) * 1.42; stats.damage = float(stats.damage) * 0.88
-		"Rune Orb": stats.range = float(stats.range) * 1.2; stats.damage = float(stats.damage) * 0.92
-		"Ripper": stats.range = float(stats.range) * 0.68; stats.damage = float(stats.damage) * 1.75
-		"Field Kit": stats.max_hp = float(stats.max_hp) + 10.0; stats.regen = float(stats.regen) + 0.25
-		"Lucky Coin": stats.luck = float(stats.luck) + 0.15; stats.crit = float(stats.crit) + 0.04
-	hp = float(stats.max_hp)
-	xp = 0.0
-	xp_needed = 8.0
-	level = 1
-	round_number = 1
-	wave_time = 55.0
-	elapsed = 0.0
-	spawn_clock = 0.6
-	attack_clock = 0.2
-	contact_clock = 0.0
-	boss_spawned = false
-	infinite_mode = false
-	xp_multiplier = 1.0
-	coin_multiplier = 1.0
-	xp_boost_timer = 0.0
-	coin_boost_timer = 0.0
-	player.position = Vector3.ZERO
-	var body: MeshInstance3D = player.get_child(1)
-	body.material_override = _material(char_data.color, 0.2)
-	_build_arena(selected_map)
-	_run_active_set(true)
-	menu_root.visible = false
-	get_node("CanvasLayer/GameHUD").visible = true
-	_update_hud()
-	_show_toast("%s deployed • starter roll: %s" % [char_data.name, run_weapon])
+	if not unlocked.has(hero_id): _toast("Unlock this operative first"); return
+	_clear_run()
+	var c: Dictionary = D.hero(hero_id)
+	stats = {"max_hp":c.hp, "speed":c.speed, "armor":c.armor, "damage":c.damage, "rate":1.0, "crit":c.crit, "pierce":0, "magnet":120.0, "regen":0.0, "shots":1}
+	hp = float(stats.max_hp); xp = 0; xp_goal = 12; level_no = 1; kills = 0; round_no = 1; round_time = 40; run_elapsed = 0; spawn_timer = .5; boss_spawned = false; boss_alive = false; infinite = false; hero_pos = CENTER; hero_vel = Vector2.ZERO; attack_timer = .3; touch_move_id = -1; touch_move = Vector2.ZERO; weapons = [{"id":rng.randi_range(0, D.WEAPONS.size() - 1), "level":1, "timer":0.2}]; state = "run"; menu_page.visible = false; hud.visible = true; boss_panel.visible = false; _update_hud(); queue_redraw()
 
-func _run_active_set(value: bool) -> void:
-	run_active = value
-	get_tree().paused = not value
-	get_tree().paused = false
+func _update_player(dt: float) -> void:
+	var d := Input.get_vector("move_left", "move_right", "move_up", "move_down")
+	if touch_move_id >= 0: d = touch_move
+	hero_vel = hero_vel.move_toward(d * float(stats.speed), (1300.0 if d != Vector2.ZERO else 1650.0) * dt)
+	hero_pos += hero_vel * dt
+	hero_pos.x = clampf(hero_pos.x, 40, VIEW.x - 40); hero_pos.y = clampf(hero_pos.y, 52, VIEW.y - 44)
+	if hero_vel.length() > 5:
+		walk_time += dt * hero_vel.length() * .045
+		facing = hero_vel.normalized()
 
-func _spawn_enemy(is_boss: bool) -> void:
-	var angle := rng.randf_range(0.0, TAU)
-	var spawn_pos := player.global_position + Vector3(cos(angle) * 28.0, 0.0, sin(angle) * 28.0)
-	var enemy := Node3D.new()
-	enemy.position = spawn_pos
-	var is_elite := not is_boss and round_number >= 3 and rng.randf() < minf(0.28, 0.035 + round_number * 0.009)
-	var hp_scale: float = Data.hp_scale(round_number, selected_map)
-	var health := (100.0 * Data.boss_scale(round_number, selected_map)) if is_boss else ((34.0 if is_elite else 20.0) * hp_scale)
-	var radius := 1.5 if is_boss else (0.82 if is_elite else 0.62)
-	var mesh_instance := MeshInstance3D.new()
-	var shape_mesh := CapsuleMesh.new()
-	shape_mesh.radius = radius * 0.62
-	shape_mesh.height = radius * 2.4
-	mesh_instance.mesh = shape_mesh
-	mesh_instance.position.y = radius
-	var enemy_color := Color("#ff536e") if is_boss else (Color("#ffb55f") if is_elite else Color("#d77985"))
-	mesh_instance.material_override = _material(enemy_color, 0.2, 0.0, 0.2 if is_boss else 0.0)
-	enemy.add_child(mesh_instance)
-	var crown := MeshInstance3D.new()
-	var crown_mesh := SphereMesh.new()
-	crown_mesh.radius = radius * 0.35
-	crown.mesh = crown_mesh
-	crown.position.y = radius * 2.1
-	crown.material_override = _material(Color("#ffd36b"), 0.25, 0.0, 0.55)
-	if is_boss:
-		enemy.add_child(crown)
-	var ring := MeshInstance3D.new()
-	var ring_mesh := TorusMesh.new()
-	ring_mesh.inner_radius = radius * 0.74
-	ring_mesh.outer_radius = radius * 0.9
-	ring.mesh = ring_mesh
-	ring.position.y = 0.12
-	ring.material_override = _material(enemy_color.darkened(0.1), 0.45, 0.0, 0.45)
-	enemy.add_child(ring)
-	enemy_root.add_child(enemy)
-	enemies.append({"node":enemy,"hp":health,"max_hp":health,"speed":(4.0 + round_number * 0.06) * (1.18 if is_boss else (1.12 if is_elite else 1.0)),"damage":(14.0 + round_number * 0.8) * (1.8 if is_boss else 1.0),"boss":is_boss,"elite":is_elite,"radius":radius,"attack_cd":0.0,"color":enemy_color})
-	if is_boss:
-		_show_toast("ELITE BOSS  •  ROUND %02d" % round_number)
+func _update_spawning(dt: float) -> void:
+	spawn_timer -= dt
+	var cap := mini(140, 25 + round_no * 3)
+	if spawn_timer <= 0 and enemies.size() < cap:
+		spawn_timer = maxf(.18, .86 - round_no * .012)
+		_spawn_enemy(false)
+		if round_no > 3 and rng.randf() < minf(.5, round_no * .018): _spawn_enemy(false)
+	if round_no % 5 == 0 and not boss_spawned:
+		boss_spawned = true; boss_alive = true; _spawn_enemy(true); _announce("⚠  RIFT HERALD")
+	round_time -= dt
+	if round_time <= 0:
+		if boss_alive: round_time = 2.0
+		else: _finish_round()
 
-func _auto_attack() -> void:
-	if enemies.is_empty():
-		return
-	var target_index := -1
-	var nearest := 99999.0
-	var reach := 13.5 * float(stats.range)
-	for i in range(enemies.size()):
-		var distance := player.global_position.distance_squared_to(enemies[i].node.global_position)
-		if distance < nearest and distance <= reach * reach:
-			nearest = distance
-			target_index = i
-	if target_index < 0:
-		return
-	var target: Dictionary = enemies[target_index]
-	var critical := rng.randf() < float(stats.crit)
-	var damage := float(stats.damage) * (2.0 if critical else 1.0)
-	target.hp = float(target.hp) - damage
-	_spawn_beam(player.global_position + Vector3.UP, target.node.global_position + Vector3.UP * float(target.radius), Data.MAPS[selected_map].accent)
-	if float(target.hp) <= 0.0:
-		_kill_enemy(target_index)
+func _spawn_enemy(boss: bool) -> void:
+	var edge := rng.randi_range(0, 3); var pos := Vector2.ZERO
+	if edge == 0: pos = Vector2(rng.randf_range(-100, VIEW.x + 100), -80)
+	elif edge == 1: pos = Vector2(VIEW.x + 80, rng.randf_range(-30, VIEW.y + 30))
+	elif edge == 2: pos = Vector2(rng.randf_range(-100, VIEW.x + 100), VIEW.y + 80)
+	else: pos = Vector2(-80, rng.randf_range(-30, VIEW.y + 30))
+	var idx := rng.randi_range(0, D.ENEMIES.size() - 1); var e: Dictionary = D.enemy(idx, round_no, level_no, boss)
+	e["pos"] = pos; e["hp_now"] = e.hp; e["max_hp"] = e.hp; e["phase"] = rng.randf() * TAU; e["cooldown"] = rng.randf_range(.8, 2.2); e["flash"] = 0.0; e["touch"] = 0.0; e["windup"] = 0.0; e["hit_count"] = 0
+	enemies.append(e)
 
-func _update_enemies(delta: float) -> void:
+func _update_enemies(dt: float) -> void:
 	for i in range(enemies.size() - 1, -1, -1):
-		var enemy: Dictionary = enemies[i]
-		var node: Node3D = enemy.node
-		if not is_instance_valid(node):
-			enemies.remove_at(i)
-			continue
-		var toward := player.global_position - node.global_position
-		toward.y = 0.0
-		var distance := toward.length()
-		if distance > 0.02:
-			node.position += toward.normalized() * float(enemy.speed) * delta
-			node.rotation.y = atan2(toward.x, toward.z)
-		if distance < float(enemy.radius) + 1.1:
-			enemy.attack_cd = float(enemy.attack_cd) - delta
-			if enemy.attack_cd <= 0.0:
-				enemy.attack_cd = 0.8 if enemy.boss else 1.05
-				_take_damage(float(enemy.damage))
+		var e: Dictionary = enemies[i]; var p: Vector2 = e.pos; var toward := hero_pos - p; var dist := toward.length(); var dir := toward.normalized(); var speed := float(e.speed)
+		e.flash = maxf(0.0, float(e.flash) - dt); e.touch = maxf(0.0, float(e.touch) - dt); e.cooldown -= dt; e.phase = float(e.phase) + dt
+		if e.kind == "ranged":
+			if dist > 270: p += dir * speed * dt
+			elif dist < 195: p -= dir * speed * dt
+			if e.cooldown <= 0:
+				e.cooldown = 2.4; _enemy_fire(p, dir, float(e.damage))
+		elif e.kind == "flank":
+			var side := Vector2(-dir.y, dir.x) * sin(float(e.phase) * 2.0) * .55
+			p += (dir + side).normalized() * speed * dt
+		elif e.kind == "boom": p += dir * speed * dt
+		else: p += dir * speed * dt
+		if e.kind == "boss" and e.cooldown <= 0:
+			e.cooldown = 2.1; e.windup = .35
+		if float(e.windup) > 0:
+			e.windup -= dt
+			if e.windup <= 0 and e.kind == "boss":
+				for k in range(10): _enemy_fire(p, Vector2.RIGHT.rotated(TAU * k / 10.0), float(e.damage) * .72)
+		if dist < float(e.radius) + 18 and e.touch <= 0:
+			e.touch = .65
+			if e.kind == "boom": _hurt(float(e.damage) * 1.45); _burst(p, Color(e.color), 24); e.hp_now = 0
+			else: _hurt(float(e.damage))
+		if e.kind == "boss" and dist < 270 and e.touch <= .12 and rng.randf() < dt * .7:
+			shake = 4; e.touch = .5
+		e.pos = p; enemies[i] = e
+		if float(e.hp_now) <= 0: _kill_enemy(i)
+	if enemies.size() % 3 == 0 and enemies.size() > 0: pass
 
-func _kill_enemy(index: int) -> void:
-	var enemy: Dictionary = enemies[index]
-	var node: Node3D = enemy.node
-	var at: Vector3 = node.global_position
-	var reward := (18 if enemy.boss else (7 if enemy.elite else 2))
-	coins += int(round(reward * coin_multiplier * (1.0 + float(stats.luck))))
-	_spawn_pickup("xp", at, 4.0 if enemy.boss else (2.2 if enemy.elite else 1.0))
-	if enemy.boss:
-		coins += 20 * round_number
-		_spawn_pickup("heal", at + Vector3(1.0, 0, 0), 0.0)
-	for kind in Data.DROP_CHANCES:
-		var chance: float = float(Data.DROP_CHANCES[kind]) * (1.0 + float(stats.luck))
-		if rng.randf() < chance:
-			_spawn_pickup(kind, at + Vector3(rng.randf_range(-0.9, 0.9), 0, rng.randf_range(-0.9, 0.9)), 0.0)
-	node.queue_free()
-	enemies.remove_at(index)
-	_update_coin_label()
+func _enemy_fire(pos: Vector2, dir: Vector2, damage: float) -> void:
+	enemy_shots.append({"pos":pos, "vel":dir.normalized() * 260.0, "life":3.0, "damage":damage, "color":Color("#ff8490"), "radius":7.0})
 
-func _spawn_pickup(kind: String, at: Vector3, value: float) -> void:
-	var node := MeshInstance3D.new()
-	var mesh := SphereMesh.new()
-	mesh.radius = 0.34 if kind == "xp" else 0.48
-	mesh.height = mesh.radius * 2.0
-	node.mesh = mesh
-	node.position = at + Vector3.UP * 0.55
-	var color := {"xp":Color("#7debd2"),"magnet":Color("#72bfff"),"bomb":Color("#ff646f"),"xp_boost":Color("#c89aff"),"coin_boost":Color("#ffcf68"),"heal":Color("#73e49b")}.get(kind, Color.WHITE)
-	node.material_override = _material(color, 0.24, 0.0, 0.7)
-	pickup_root.add_child(node)
-	pickups.append({"node":node,"kind":kind,"value":value,"age":0.0})
+func _update_weapons(dt: float) -> void:
+	for w in weapons:
+		w.timer = float(w.timer) - dt
+		if w.timer <= 0:
+			var wd: Dictionary = D.WEAPONS[int(w.id)]
+			w.timer = float(wd.cooldown) / maxf(.35, float(stats.rate))
+			_fire_weapon(wd)
+	if mouse_fire: _try_fire(true)
 
-func _update_pickups(delta: float) -> void:
+func _try_fire(manual: bool) -> void:
+	if attack_timer > 0 or state != "run": return
+	var target := _nearest_enemy(hero_pos)
+	var aim := facing
+	if manual:
+		var cursor := get_global_mouse_position()
+		if cursor.distance_to(CENTER) > 12: aim = (cursor - CENTER).normalized()
+	elif target >= 0: aim = (enemies[target].pos - hero_pos).normalized()
+	if target >= 0 and (not manual or get_global_mouse_position().distance_to(CENTER) < 70): aim = (enemies[target].pos - hero_pos).normalized()
+	facing = aim; _fire_toward(aim, false)
+	attack_timer = .34 / maxf(.4, float(stats.rate))
+
+func _fire_toward(aim_or_point: Vector2, screen_point: bool) -> void:
+	var aim := (aim_or_point - CENTER).normalized() if screen_point else aim_or_point.normalized()
+	var wd: Dictionary = D.WEAPONS[int(weapons[0].id)]
+	if wd.kind == "slash": _slash(aim, float(wd.range), float(wd.damage), Color(wd.color))
+	else: _spawn_projectile(aim, float(wd.damage), float(wd.range), Color(wd.color), int(stats.pierce), 9)
+
+func _fire_weapon(wd: Dictionary) -> void:
+	var target := _nearest_enemy(hero_pos); var aim := facing
+	if target >= 0: aim = (enemies[target].pos - hero_pos).normalized()
+	match wd.kind:
+		"slash": _slash(aim, float(wd.range), float(wd.damage), Color(wd.color))
+		"fan":
+			for j in range(3): _spawn_projectile(aim.rotated(float(j - 1) * .17), float(wd.damage), float(wd.range), Color(wd.color), int(stats.pierce), 8)
+		"drone":
+			var count := 1 + int((float(weapons[0].level) - 1) / 2.0)
+			for j in range(count):
+				var d := Vector2.RIGHT.rotated(clock * 2.6 + TAU * j / count); var p := hero_pos + d * 76
+				var enemy_id := _nearest_enemy(p, 95)
+				if enemy_id >= 0: _damage_enemy(enemy_id, float(wd.damage) * float(stats.damage), Color(wd.color), false, d * 150)
+		"orbit":
+			var angle := clock * 3.2; var p := hero_pos + Vector2.RIGHT.rotated(angle) * 100
+			for i in range(enemies.size()):
+				if p.distance_to(enemies[i].pos) < float(enemies[i].radius) + 16: _damage_enemy(i, float(wd.damage) * float(stats.damage), Color(wd.color), false, (p - hero_pos).normalized() * 110)
+			_spawn_projectile(aim, float(wd.damage), float(wd.range), Color(wd.color), int(stats.pierce), 10)
+		"bomb": _spawn_projectile(aim, float(wd.damage), float(wd.range), Color(wd.color), 0, 14, true)
+		_: _spawn_projectile(aim, float(wd.damage), float(wd.range), Color(wd.color), int(stats.pierce), 8)
+
+func _spawn_projectile(aim: Vector2, base_damage: float, reach: float, color: Color, pierce: int, radius: float, explosive: bool = false) -> void:
+	var count := int(stats.shots)
+	for n in range(count):
+		var spread := float(n - (count - 1) / 2.0) * .09
+		shots.append({"pos":hero_pos + aim.rotated(spread) * 25, "vel":aim.rotated(spread) * (540.0 if not explosive else 390.0), "damage":base_damage * float(stats.damage), "life":reach / 540.0, "pierce":pierce, "color":color, "radius":radius, "explosive":explosive})
+
+func _slash(aim: Vector2, reach: float, damage: float, color: Color) -> void:
+	var hit: Array[int] = []
+	for i in range(enemies.size()):
+		var delta: Vector2 = enemies[i].pos - hero_pos
+		if delta.length() < reach + float(enemies[i].radius) and absf(aim.angle_to(delta.normalized())) < 1.1: hit.append(i)
+	for n in range(hit.size() - 1, -1, -1):
+		var i: int = hit[n]
+		_damage_enemy(i, damage * float(stats.damage), color, rng.randf() < float(stats.crit), (enemies[i].pos - hero_pos).normalized() * 260)
+	_burst(hero_pos + aim * (reach * .64), color, 10)
+
+func _update_shots(dt: float) -> void:
+	for i in range(shots.size() - 1, -1, -1):
+		var s: Dictionary = shots[i]; s.pos += s.vel * dt; s.life -= dt
+		var hit := false
+		for j in range(enemies.size() - 1, -1, -1):
+			if s.pos.distance_to(enemies[j].pos) < float(enemies[j].radius) + float(s.radius):
+				if s.explosive:
+					_explosion(s.pos, float(s.damage), Color(s.color), 105)
+				else:
+					_damage_enemy(j, float(s.damage), Color(s.color), rng.randf() < float(stats.crit), s.vel.normalized() * 100)
+					if int(s.pierce) > 0: s.pierce = int(s.pierce) - 1
+					else: hit = true
+				if hit: break
+		if hit or float(s.life) <= 0: shots.remove_at(i)
+		else: shots[i] = s
+	for i in range(enemy_shots.size() - 1, -1, -1):
+		var s: Dictionary = enemy_shots[i]; s.pos += s.vel * dt; s.life -= dt
+		if s.pos.distance_to(hero_pos) < 22: _hurt(float(s.damage)); enemy_shots.remove_at(i)
+		elif float(s.life) <= 0: enemy_shots.remove_at(i)
+		else: enemy_shots[i] = s
+
+func _damage_enemy(i: int, amount: float, color: Color, critical: bool, knock: Vector2) -> void:
+	if i < 0 or i >= enemies.size(): return
+	var e: Dictionary = enemies[i]; e.hp_now = float(e.hp_now) - amount; e.flash = .12; e.pos += knock * .025; enemies[i] = e
+	floaters.append({"pos":e.pos + Vector2(rng.randf_range(-8, 8), -float(e.radius)), "text":str(int(amount)), "color":Color("#ffe778") if critical else color, "life":.75, "max":.75, "vel":Vector2(rng.randf_range(-12, 12), -35)})
+	if critical: shake = maxf(shake, 2.0)
+	if float(e.hp_now) <= 0: _kill_enemy(i)
+
+func _kill_enemy(i: int) -> void:
+	if i < 0 or i >= enemies.size(): return
+	var e: Dictionary = enemies[i]; var pos: Vector2 = e.pos; var boss: bool = e.boss
+	enemies.remove_at(i); kills += 1
+	var xp_value := 4.0 if not boss else 45.0
+	pickups.append({"kind":"xp", "pos":pos, "value":xp_value, "age":0.0, "vel":Vector2.ZERO})
+	var gold := int((1 if not boss else 20) * (2 if coin_boost > 0 else 1)); coins += gold
+	if boss: boss_alive = false; boss_panel.visible = false; coins += 40; _announce("HERALD DOWN  ·  +40 CREDITS"); shake = 18
+	_burst(pos, Color(e.color), 15 if not boss else 40)
+	if not boss and rng.randf() < .07: pickups.append({"kind":"heal", "pos":pos + Vector2(12, 6), "value":18.0, "age":0.0, "vel":Vector2.ZERO})
+	if not boss:
+		for kind in D.DROPS:
+			if rng.randf() < float(D.DROPS[kind]): pickups.append({"kind":kind, "pos":pos + Vector2(rng.randf_range(-12, 12), rng.randf_range(-12, 12)), "value":1.0, "age":0.0, "vel":Vector2.ZERO})
+	_update_hud()
+
+func _update_pickups(dt: float) -> void:
 	for i in range(pickups.size() - 1, -1, -1):
-		var pickup: Dictionary = pickups[i]
-		var node: Node3D = pickup.node
-		if not is_instance_valid(node):
-			pickups.remove_at(i)
-			continue
-		pickup.age = float(pickup.age) + delta
-		node.position.y = 0.5 + sin(float(pickup.age) * 3.3) * 0.18
-		node.rotation.y += delta * 1.6
-		var offset := player.global_position - node.global_position
-		offset.y = 0.0
-		var distance := offset.length()
-		var radius := float(stats.magnet) + (18.0 if pickup.kind == "magnet" else 0.0)
-		if distance < radius and distance > 0.4:
-			node.position += offset.normalized() * (8.0 + (radius - distance) * 1.3) * delta
-		elif distance < 1.15:
-			_collect_pickup(pickup)
-			node.queue_free()
-			pickups.remove_at(i)
+		var p: Dictionary = pickups[i]; p.age = float(p.age) + dt
+		var delta: Vector2 = hero_pos - p.pos; var range := 110.0 * (1.0 + float(stats.magnet))
+		if p.kind == "xp" and magnet_active > 0: range = 3000
+		if delta.length() < range:
+			p.vel = (p.vel as Vector2).move_toward(delta.normalized() * 420, 1000 * dt); p.pos += p.vel * dt
+		else:
+			p.vel = (p.vel as Vector2).move_toward(Vector2.ZERO, 500 * dt); p.pos += p.vel * dt
+		if p.pos.distance_to(hero_pos) < 23:
+			_collect(p); pickups.remove_at(i)
+		else: pickups[i] = p
 
-func _collect_pickup(pickup: Dictionary) -> void:
-	match pickup.kind:
-		"xp":
-			xp += float(pickup.value) * float(stats.xp_gain) * xp_multiplier * (1.5 if xp_boost_timer > 0.0 else 1.0)
-			while xp >= xp_needed:
-				xp -= xp_needed
-				xp_needed = ceil(xp_needed * 1.24 + 3.0)
-				level += 1
-				_show_upgrade_menu()
-		"magnet":
-			for item in pickups:
-				if item.kind == "xp":
-					var to_player: Vector3 = player.global_position - item.node.global_position
-					item.node.position += to_player * 0.96
-			_show_toast("MAGNET  •  XP pulled in")
+func _collect(p: Dictionary) -> void:
+	match str(p.kind):
+		"xp": _gain_xp(float(p.value) * (2.0 if xp_boost > 0 else 1.0))
+		"magnet": magnet_active = 10.0; _announce("ALL EXPERIENCE PULLED IN")
 		"bomb":
-			var slain := 0
-			for j in range(enemies.size() - 1, -1, -1):
-				var enemy: Dictionary = enemies[j]
-				if camera.is_position_in_frustum(enemy.node.global_position):
-					_spawn_burst(enemy.node.global_position, Color("#ff6d68"), 1.6)
-					_kill_enemy(j)
-					slain += 1
-			_show_toast("RIFT BOMB  •  %d targets erased" % slain)
-		"xp_boost":
-			xp_boost_timer = 18.0
-			_show_toast("XP SURGE  •  +50% for 18 seconds")
-		"coin_boost":
-			coin_boost_timer = 20.0
-			coin_multiplier = 2.0
-			_show_toast("GOLD RUSH  •  double coins for 20 seconds")
-		"heal":
-			hp = minf(float(stats.max_hp), hp + 28.0)
-			_show_toast("HEALTH RESTORED")
+			var ids: Array[int] = []; for i in range(enemies.size()): ids.append(i)
+			for i in range(ids.size() - 1, -1, -1): _kill_enemy(i)
+			_explosion(hero_pos, 0, Color("#ff667b"), 700); shake = 15; _announce("SCREEN CLEAR  ·  REWARDS COLLECTED")
+		"xp_boost": xp_boost = 18.0; _announce("DOUBLE XP  ·  18 SEC")
+		"coin_boost": coin_boost = 20.0; _announce("DOUBLE CREDITS  ·  20 SEC")
+		"heal": hp = minf(float(stats.max_hp), hp + float(p.value))
+
+func _gain_xp(amount: float) -> void:
+	xp += amount
+	if xp >= xp_goal:
+		xp -= xp_goal; level_no += 1; xp_goal = ceil(xp_goal * 1.34 + level_no * .7); _show_upgrade()
+
+func _update_particles(dt: float) -> void:
+	for i in range(particles.size() - 1, -1, -1):
+		var p: Dictionary = particles[i]; p.life = float(p.life) - dt; p.pos += p.vel * dt; p.vel *= .94
+		if p.life <= 0: particles.remove_at(i)
+		else: particles[i] = p
+
+func _update_floaters(dt: float) -> void:
+	for i in range(floaters.size() - 1, -1, -1):
+		var f: Dictionary = floaters[i]; f.life = float(f.life) - dt; f.pos += f.vel * dt
+		if f.life <= 0: floaters.remove_at(i)
+		else: floaters[i] = f
+
+func _burst(pos: Vector2, color: Color, amount: int) -> void:
+	for i in range(amount):
+		var a := rng.randf() * TAU; var speed := rng.randf_range(45, 240)
+		particles.append({"pos":pos, "vel":Vector2.RIGHT.rotated(a) * speed, "color":color, "life":rng.randf_range(.22, .7), "max":.7, "size":rng.randf_range(2, 6)})
+
+func _explosion(pos: Vector2, damage: float, color: Color, radius: float) -> void:
+	var ids: Array[int] = []
+	for i in range(enemies.size()):
+		if (enemies[i].pos as Vector2).distance_to(pos) < radius: ids.append(i)
+	for j in range(ids.size() - 1, -1, -1):
+		var i: int = ids[j]
+		if damage <= 0: _kill_enemy(i)
+		else: _damage_enemy(i, damage, color, false, (enemies[i].pos - pos).normalized() * 400)
+	_burst(pos, color, 50); shake = maxf(shake, 12)
+
+func _hurt(damage: float) -> void:
+	if hurt_timer > 0 or state != "run": return
+	hp -= maxf(1.0, damage - float(stats.armor)); hurt_timer = .34; shake = maxf(shake, 5)
+	if hp <= 0: hp = 0; _game_over()
+
+func _nearest_enemy(pos: Vector2, max_distance: float = 9000.0) -> int:
+	var result := -1; var best := max_distance
+	for i in range(enemies.size()):
+		var d: float = pos.distance_squared_to(enemies[i].pos)
+		if d < best * best: best = sqrt(d); result = i
+	return result
 
 func _finish_round() -> void:
-	if round_number >= 50 and not infinite_mode:
-		_round_50_victory()
-		return
-	if round_number % 5 == 0 and not boss_spawned:
-		boss_spawned = true
-		_spawn_enemy(true)
-		wave_time = 1.0
-		return
-	round_number += 1
-	wave_time = maxf(34.0, 55.0 - round_number * 0.35)
-	boss_spawned = false
-	coins += 10 + round_number * 2
-	_save_profile()
-	_show_toast("ROUND CLEAR  •  +%d coins" % (10 + round_number * 2))
-	if round_number % 2 == 0:
-		_show_upgrade_menu()
+	coins += 12 + round_no * 2; _save_profile()
+	if round_no >= 50 and not infinite: _show_round50(); return
+	round_no += 1; round_time = 40.0; boss_spawned = false; boss_alive = false; _announce("WAVE %02d  ·  +%d CREDITS" % [round_no, 12 + (round_no - 1) * 2])
 
-func _take_damage(amount: float) -> void:
-	if contact_clock > 0.0:
-		return
-	contact_clock = 0.42
-	hp -= maxf(1.0, amount - float(stats.armor))
-	_spawn_burst(player.global_position, Color("#ff657d"), 0.75)
-	if hp <= 0.0:
-		hp = 0.0
-		_game_over()
+func _show_upgrade() -> void:
+	state = "upgrade"; rerolls = 1; _show_cards()
 
-func _show_upgrade_menu() -> void:
-	if overlay != null and is_instance_valid(overlay):
-		overlay.queue_free()
-	overlay = _make_overlay("LEVEL %02d  •  CHOOSE AN UPGRADE" % level, "Your run pauses while you shape this build.")
-	var cards := HBoxContainer.new()
-	cards.position = Vector2(55, 190)
-	cards.size = Vector2(1090, 230)
-	cards.add_theme_constant_override("separation", 18)
-	overlay.add_child(cards)
-	var choices: Array = Data.UPGRADE_POOL.duplicate()
-	choices.shuffle()
+func _show_cards() -> void:
+	_clear_modal(); var content := _modal_shell("LEVEL %02d  ·  CHOOSE AN UPGRADE" % level_no, "Three picks. Build your way out.")
+	var row := HBoxContainer.new(); row.size_flags_vertical = Control.SIZE_EXPAND_FILL; row.add_theme_constant_override("separation", 16); content.add_child(row)
+	var choices: Array[Dictionary] = []
 	for i in range(3):
-		var upgrade: Dictionary = choices[i]
-		var card := _panel(cards, Rect2(0, 0, 345, 215))
-		card.custom_minimum_size = Vector2(345, 215)
-		var name_label := _label(card, upgrade.name.to_upper(), 18, Color("#78e0c8"))
-		name_label.position = Vector2(20, 20)
-		name_label.size = Vector2(300, 36)
-		var desc := _label(card, upgrade.desc, 14, Color("#bfcee2"))
-		desc.position = Vector2(20, 70)
-		desc.size = Vector2(300, 55)
-		var apply := _button(card, "TAKE UPGRADE", Vector2(18, 142), Vector2(300, 50), Color("#385b66"))
-		apply.pressed.connect(func(): _apply_upgrade(upgrade); overlay.queue_free(); overlay = null)
-	_run_active_set(false)
-	get_node("CanvasLayer/GameHUD").visible = true
+		var card: Dictionary = D.UPGRADES[rng.randi_range(0, D.UPGRADES.size() - 1)].duplicate(true)
+		if rng.randf() < .36: card["weapon_id"] = D.UPGRADE_WEAPONS[rng.randi_range(0, D.UPGRADE_WEAPONS.size() - 1)]
+		choices.append(card)
+	for card in choices:
+		var b := Button.new(); b.size_flags_horizontal = Control.SIZE_EXPAND_FILL; b.size_flags_vertical = Control.SIZE_EXPAND_FILL; b.custom_minimum_size = Vector2(250, 250); b.text = "%s\n\n%s\n\n%s\n\n%s" % ["✦  NEW!" if card.has("weapon_id") else str(card.icon), card.name, card.desc, "ADD SIGNATURE WEAPON" if card.has("weapon_id") else "UPGRADE  ·  LEVEL %02d" % level_no]; b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART; b.add_theme_font_size_override("font_size", 19); b.add_theme_color_override("font_color", Color("#eef3ed")); b.add_theme_stylebox_override("normal", _style(Color("#1b2b40"), 14, Color(card.color if card.has("color") else "#5c82a3"))); b.add_theme_stylebox_override("hover", _style(Color("#2d4561"), 14, Color("#5be5ca"))); b.pressed.connect(_apply_upgrade.bind(card)); row.add_child(b)
+	var footer := HBoxContainer.new(); footer.alignment = BoxContainer.ALIGNMENT_CENTER; footer.add_theme_constant_override("separation", 12); content.add_child(footer)
+	var reroll := _button(footer, "REROLL  (R) · %d" % rerolls, Vector2.ZERO, Vector2(190, 46), Color("#617994")); reroll.disabled = rerolls <= 0; reroll.pressed.connect(_reroll_cards); footer.add_child(reroll)
+	var skip := _button(footer, "SKIP", Vector2.ZERO, Vector2(130, 46), Color("#48566a")); skip.pressed.connect(_skip_upgrade); footer.add_child(skip)
 
-func _apply_upgrade(upgrade: Dictionary) -> void:
-	var key: String = upgrade.stat
-	if key == "max_hp":
-		stats.max_hp = float(stats.max_hp) + float(upgrade.amount)
-		hp = minf(float(stats.max_hp), hp + float(upgrade.amount))
+func _reroll_cards() -> void:
+	if state == "upgrade" and rerolls > 0: rerolls -= 1; _show_cards()
+
+func _apply_upgrade(card: Dictionary) -> void:
+	if card.has("weapon_id"):
+		var wid: int = card.weapon_id; var found := false
+		for w in weapons:
+			if int(w.id) == wid: w.level = mini(5, int(w.level) + 1); found = true; break
+		if not found and weapons.size() < 6: weapons.append({"id":wid, "level":1, "timer":.3})
+		else: stats.damage = float(stats.damage) * 1.12
 	else:
-		stats[key] = float(stats[key]) + float(upgrade.amount)
-	_run_active_set(true)
-	_update_hud()
+		match str(card.stat):
+			"damage": stats.damage = float(stats.damage) * (1 + float(card.amount))
+			"rate": stats.rate = minf(2.8, float(stats.rate) * (1 + float(card.amount)))
+			"speed": stats.speed = minf(390, float(stats.speed) * (1 + float(card.amount)))
+			"armor": stats.armor = float(stats.armor) + float(card.amount)
+			"hp": stats.max_hp = float(stats.max_hp) + float(card.amount); hp += float(card.amount)
+			"pierce": stats.pierce = int(stats.pierce) + int(card.amount)
+			"magnet": stats.magnet = float(stats.magnet) + float(card.amount)
+			"crit": stats.crit = minf(.7, float(stats.crit) + float(card.amount))
+			"regen": stats.regen = float(stats.regen) + float(card.amount)
+			"shots": stats.shots = mini(5, int(stats.shots) + int(card.amount))
+	_close_modal(); state = "run"; _update_hud()
 
-func _round_50_victory() -> void:
-	_run_active_set(false)
-	overlay = _make_overlay("RIFT CONQUERED", "You survived all 50 rounds of %s.\nYour legend is written in the arena." % Data.MAPS[selected_map].name)
-	var menu_button := _button(overlay, "EXIT TO MENU", Vector2(350, 390), Vector2(250, 62), Color("#405372"))
-	menu_button.pressed.connect(func(): overlay.queue_free(); overlay = null; _show_main_menu())
-	var infinite_button := _button(overlay, "INFINITE MODE  ∞", Vector2(630, 390), Vector2(285, 62), Color("#58d8bd"))
-	infinite_button.pressed.connect(func(): infinite_mode = true; round_number = 51; wave_time = 55.0; overlay.queue_free(); overlay = null; _run_active_set(true))
+func _skip_upgrade() -> void:
+	_close_modal(); state = "run"
+
+func _show_pause() -> void:
+	if state != "run": return
+	state = "pause"; var content := _modal_shell("PAUSED", "Breathe. The rift can wait.")
+	var resume := _button(content, "RESUME RUN", Vector2.ZERO, Vector2(260, 56), Color("#43cdb5")); resume.size_flags_horizontal = Control.SIZE_SHRINK_CENTER; resume.pressed.connect(_resume); content.add_child(resume)
+	var menu := _button(content, "RETURN TO MENU", Vector2.ZERO, Vector2(260, 52), Color("#596d87")); menu.size_flags_horizontal = Control.SIZE_SHRINK_CENTER; menu.pressed.connect(_leave_to_menu); content.add_child(menu)
+
+func _resume() -> void:
+	_close_modal(); state = "run"
+
+func _show_round50() -> void:
+	state = "round50"; var content := _modal_shell("ROUND 50  ·  RIFT CONQUERED", "%d kills     ·     level %d     ·     %d credits" % [kills, level_no, coins])
+	var menu := _button(content, "EXIT TO MENU", Vector2.ZERO, Vector2(300, 56), Color("#596d87")); menu.size_flags_horizontal = Control.SIZE_SHRINK_CENTER; menu.pressed.connect(_leave_to_menu); content.add_child(menu)
+	var inf := _button(content, "ENTER INFINITE MODE  →", Vector2.ZERO, Vector2(300, 60), Color("#44d0b1")); inf.size_flags_horizontal = Control.SIZE_SHRINK_CENTER; inf.pressed.connect(_enter_infinite); content.add_child(inf)
+
+func _enter_infinite() -> void:
+	_close_modal(); infinite = true; round_no = 51; round_time = 40; boss_spawned = false; boss_alive = false; state = "run"; _announce("INFINITE MODE  ·  WAVE 51")
 
 func _game_over() -> void:
-	_run_active_set(false)
-	_save_profile()
-	overlay = _make_overlay("RUN ENDED", "Reached round %02d • Level %d\nCoins collected are saved to your profile." % [round_number, level])
-	var result := _label(overlay, "◈  %d coins  •  %d enemies remain" % [coins, enemies.size()], 17, Color("#f4cb70"))
-	result.position = Vector2(440, 325)
-	var retry := _button(overlay, "RETURN TO HANGAR", Vector2(440, 405), Vector2(310, 62), Color("#58d8bd"))
-	retry.pressed.connect(func(): overlay.queue_free(); overlay = null; _show_main_menu())
+	state = "game_over"; _save_profile(); var content := _modal_shell("RUN OVER", "%d kills     ·     wave %d     ·     level %d" % [kills, round_no, level_no])
+	var retry := _button(content, "RUN AGAIN", Vector2.ZERO, Vector2(280, 54), Color("#43cdb5")); retry.size_flags_horizontal = Control.SIZE_SHRINK_CENTER; retry.pressed.connect(_start_run); content.add_child(retry)
+	var menu := _button(content, "RETURN TO MENU", Vector2.ZERO, Vector2(280, 50), Color("#596d87")); menu.size_flags_horizontal = Control.SIZE_SHRINK_CENTER; menu.pressed.connect(_leave_to_menu); content.add_child(menu)
 
-func _pause_run() -> void:
-	if overlay != null and is_instance_valid(overlay):
-		return
-	_run_active_set(false)
-	overlay = _make_overlay("PAUSED", "Take a breath. The rift can wait.")
-	var resume := _button(overlay, "RESUME RUN", Vector2(445, 330), Vector2(270, 58), Color("#58d8bd"))
-	resume.pressed.connect(func(): overlay.queue_free(); overlay = null; _run_active_set(true))
-	var abandon := _button(overlay, "ABANDON RUN", Vector2(445, 405), Vector2(270, 52), Color("#49566e"))
-	abandon.pressed.connect(func(): overlay.queue_free(); overlay = null; _show_main_menu())
+func _leave_to_menu() -> void:
+	_close_modal(); _clear_run(); _save_profile(); _show_menu()
 
-func _unhandled_key_input(event: InputEvent) -> void:
-	if event.is_action_pressed("ui_cancel") and run_active:
-		_pause_run()
+func _modal_shell(title: String, subtitle: String) -> VBoxContainer:
+	var overlay := ColorRect.new(); overlay.name = "Modal"; overlay.color = Color(0.025, 0.04, 0.075, .88); overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT); screen.add_child(overlay); modal = overlay
+	var frame := _panel(overlay, Rect2(), Color("#121d30")); frame.anchor_left = .06; frame.anchor_right = .94; frame.anchor_top = .08; frame.anchor_bottom = .92
+	var wrap := _margins(frame, 24); var box := VBoxContainer.new(); box.add_theme_constant_override("separation", 13); wrap.add_child(box)
+	var h := _label(box, title, 26, Color("#f1f2eb")); h.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER; box.add_child(h)
+	var s := _label(box, subtitle, 13, Color("#9fb5c7")); s.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER; box.add_child(s)
+	return box
 
-func _make_overlay(title: String, description: String) -> Control:
-	var root := Control.new()
-	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	root.mouse_filter = Control.MOUSE_FILTER_STOP
-	hud.add_child(root)
-	var shade := ColorRect.new()
-	shade.color = Color(0.01, 0.02, 0.04, 0.78)
-	shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	root.add_child(shade)
-	var panel := _panel(root, Rect2(220, 145, 1160, 570))
-	var head := _label(panel, title, 26, Color("#edf4ff"))
-	head.position = Vector2(40, 28)
-	var desc := _label(panel, description, 15, Color("#aebed6"))
-	desc.position = Vector2(42, 85)
-	desc.size = Vector2(1050, 62)
-	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	return root
+func _clear_modal() -> void:
+	_close_modal()
 
-func _spawn_beam(from: Vector3, to: Vector3, color: Color) -> void:
-	var beam := MeshInstance3D.new()
-	var mesh := CylinderMesh.new()
-	mesh.top_radius = 0.045
-	mesh.bottom_radius = 0.045
-	mesh.height = from.distance_to(to)
-	beam.mesh = mesh
-	beam.material_override = _material(color, 0.12, 0.0, 0.85)
-	beam.global_position = (from + to) * 0.5
-	beam.look_at_from_position(beam.global_position, to, Vector3.UP)
-	beam.rotate_object_local(Vector3.RIGHT, PI / 2.0)
-	effect_root.add_child(beam)
-	effects.append({"node":beam,"time":0.12})
+func _close_modal() -> void:
+	if is_instance_valid(modal): modal.queue_free()
+	modal = null
 
-func _spawn_burst(at: Vector3, color: Color, size: float) -> void:
-	var burst := MeshInstance3D.new()
-	var mesh := SphereMesh.new()
-	mesh.radius = size
-	mesh.height = size * 2.0
-	burst.mesh = mesh
-	burst.position = at + Vector3.UP * 0.8
-	burst.material_override = _material(color, 0.18, 0.0, 0.8)
-	effect_root.add_child(burst)
-	effects.append({"node":burst,"time":0.32})
+func _announce(text: String) -> void:
+	if not is_instance_valid(message_label): return
+	message_label.text = text
+	await get_tree().create_timer(1.8).timeout
+	if is_instance_valid(message_label) and message_label.text == text: message_label.text = ""
 
-func _update_effects(delta: float) -> void:
-	for i in range(effects.size() - 1, -1, -1):
-		effects[i].time = float(effects[i].time) - delta
-		if effects[i].time <= 0.0:
-			effects[i].node.queue_free()
-			effects.remove_at(i)
+func _toast(text: String) -> void:
+	_announce(text)
 
 func _update_hud() -> void:
-	if health_bar == null:
-		return
-	health_bar.max_value = float(stats.max_hp)
-	health_bar.value = hp
-	xp_bar.max_value = xp_needed
-	xp_bar.value = xp
-	wave_label.text = "ROUND %02d     LEVEL %02d" % [round_number, level]
-	status_label.text = "%s  •  %d enemies%s" % [Data.MAPS[selected_map].name, enemies.size(), "  •  BOSS" if round_number % 5 == 0 else ""]
-	var remaining := maxi(0, int(ceil(wave_time)))
-	timer_label.text = "%02d:%02d     %s" % [remaining / 60, remaining % 60, "XP SURGE" if xp_boost_timer > 0 else ("GOLD RUSH" if coin_boost_timer > 0 else "")]
-	_update_coin_label()
+	if not is_instance_valid(hud): return
+	wave_label.text = "WAVE %02d%s   ·   LEVEL %02d   ·   %02d:%02d" % [round_no, " ∞" if infinite else "", level_no, int(maxf(0, round_time)) / 60, int(maxf(0, round_time)) % 60]
+	hp_bar.max_value = float(stats.get("max_hp", 100)); hp_bar.value = hp
+	xp_bar.max_value = xp_goal; xp_bar.value = xp
+	coins_label.text = "✦  %d%s%s" % [coins, "   ·   XP x2 %02d" % int(xp_boost) if xp_boost > 0 else "", "   ·   GOLD x2 %02d" % int(coin_boost) if coin_boost > 0 else ""]
+	var names := PackedStringArray()
+	for w in weapons: names.append("%s %d" % [D.WEAPONS[int(w.id)].name, int(w.level)])
+	weapon_label.text = "   ·   ".join(names)
+	var boss: Dictionary = {}
+	for e in enemies:
+		if e.boss: boss = e; break
+	if boss.is_empty(): boss_panel.visible = false
+	else: boss_panel.visible = true; boss_bar.max_value = float(boss.max_hp); boss_bar.value = float(boss.hp_now)
 
-func _update_coin_label() -> void:
-	if coin_label != null and is_instance_valid(coin_label):
-		coin_label.text = "◈  %d" % coins
+func _draw() -> void:
+	render_offset = Vector2(sin(clock * 71.0), cos(clock * 89.0)) * shake
+	var biome: Dictionary = D.BIOMES[biome_id]; var floor_color := Color(biome.floor); var detail := Color(biome.detail); var accent := Color(biome.accent)
+	draw_rect(Rect2(Vector2.ZERO, VIEW), floor_color)
+	var motif: int = biome.motif
+	for y in range(-1, 16):
+		for x in range(-1, 25):
+			var tile := Rect2(x * 56.0, y * 56.0, 55, 55)
+			var v := int(posmod(x * 31 + y * 47 + x * y * 3, 9))
+			if v == 0: draw_rect(tile, Color(detail, .24))
+			if motif == 0:
+				if posmod(x, 6) == 0: draw_rect(Rect2(tile.position + Vector2(4, 0), Vector2(2, 56)), Color("#abb6c2", .12))
+				if posmod(y, 4) == 0 and posmod(x, 2) == 0: draw_line(tile.position + Vector2(0, 50), tile.position + Vector2(19, 39), Color("#151c25", .45), 2)
+			elif motif == 1 and v == 1:
+				draw_arc(tile.position + Vector2(29, 30), 16, 0, TAU, 22, Color(accent, .20), 2)
+			elif motif == 3:
+				draw_rect(tile.grow(-6), Color(detail, .25), false, 1)
+			elif motif == 5:
+				draw_line(tile.position + Vector2(6, 48), tile.position + Vector2(44, 8), Color("#e8f7ff", .12), 1)
+			elif motif == 7 and v == 2:
+				draw_rect(Rect2(tile.position + Vector2(5, 5), Vector2(45, 2)), Color(accent, .3))
+			elif motif == 8 and v == 0:
+				draw_circle(tile.position + Vector2(27, 24), 11, Color(accent, .11))
+			elif motif == 9 and v == 3:
+				draw_line(tile.position + Vector2(2, 4), tile.position + Vector2(44, 39), Color(accent, .12), 2)
+	for n in range(18):
+		var px := float(posmod(n * 197 + 31, 1230) + 24); var py := float(posmod(n * 113 + 73, 660) + 24)
+		if Vector2(px, py).distance_to(hero_pos) < 95: continue
+		_draw_decor(Vector2(px, py), motif, detail, accent, n)
+	for p in pickups: _draw_pickup(p, accent)
+	for s in shots: _draw_bullet(s.pos + render_offset, s.color, float(s.radius), true)
+	for s in enemy_shots: _draw_bullet(s.pos + render_offset, s.color, float(s.radius), false)
+	for e in enemies: _draw_enemy(e)
+	for p in particles:
+		var fade := clampf(float(p.life) / float(p.max), 0, 1); draw_circle(p.pos + render_offset, float(p.size) * (.5 + fade), Color(p.color, fade))
+	for f in floaters:
+		var a := clampf(float(f.life) / float(f.max), 0, 1); draw_string(ThemeDB.fallback_font, f.pos + render_offset, f.text, HORIZONTAL_ALIGNMENT_CENTER, 60, 16 if not f.text.is_valid_int() else (19 if int(f.text) > 30 else 14), Color(f.color, a))
+	if state == "run" or state == "pause" or state == "upgrade" or state == "round50" or state == "game_over": _draw_hero(hero_pos + render_offset, accent)
+	_draw_vignette()
 
-func _show_toast(message: String) -> void:
-	var toast := _label(hud, message, 14, Color("#eff5ff"))
-	toast.anchor_left = 0.5
-	toast.anchor_right = 0.5
-	toast.offset_left = -260
-	toast.offset_right = 260
-	toast.offset_top = 115
-	toast.offset_bottom = 149
-	toast.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	toast.add_theme_color_override("font_shadow_color", Color.BLACK)
-	toast.add_theme_constant_override("shadow_offset_x", 2)
-	toast.add_theme_constant_override("shadow_offset_y", 2)
-	effects.append({"node":toast,"time":1.9})
+func _draw_decor(p: Vector2, motif: int, color: Color, accent: Color, seed: int) -> void:
+	match motif:
+		0:
+			draw_rect(Rect2(p + Vector2(-16, -12), Vector2(32, 24)), Color("#202a34")); draw_rect(Rect2(p + Vector2(-12, -9), Vector2(24, 18)), Color(color, .42)); draw_line(p + Vector2(-7, 0), p + Vector2(6, -5), Color("#161c24", .8), 2)
+		1:
+			draw_line(p + Vector2(0, 24), p + Vector2(-4, -10), Color("#182b27"), 9); draw_circle(p + Vector2(-5, -12), 18, Color("#294a39")); draw_circle(p + Vector2(-7, -16), 10, Color(accent, .38))
+		2:
+			draw_colored_polygon(PackedVector2Array([p + Vector2(-28, 12), p + Vector2(-17, -19), p + Vector2(7, -29), p + Vector2(25, 4), p + Vector2(18, 17)]), Color("#9c6650")); draw_line(p + Vector2(-16, 8), p + Vector2(14, -3), Color(accent, .35), 2)
+		3:
+			draw_rect(Rect2(p + Vector2(-20, -14), Vector2(40, 28)), Color("#263841"), true, 4); draw_rect(Rect2(p + Vector2(-14, -8), Vector2(28, 3)), Color(accent, .6)); draw_circle(p + Vector2(0, 3), 5, Color(accent, .3))
+		4:
+			draw_rect(Rect2(p + Vector2(-23, -18), Vector2(46, 36)), Color("#383244")); draw_rect(Rect2(p + Vector2(-17, -12), Vector2(34, 24)), Color(color, .30), false, 3)
+		5:
+			draw_colored_polygon(PackedVector2Array([p + Vector2(-22, 15), p + Vector2(-7, -17), p + Vector2(18, -22), p + Vector2(25, 13)]), Color("#8baabc", .55)); draw_line(p + Vector2(-4, 7), p + Vector2(15, -12), Color.WHITE, 2)
+		6:
+			draw_circle(p, 25, Color("#281e27")); draw_arc(p, 17, clock * .1, clock * .1 + 4.8, 24, Color(accent, .6), 4); draw_circle(p + Vector2(3, -4), 5, Color("#ffbd67"))
+		7:
+			draw_rect(Rect2(p + Vector2(-22, -18), Vector2(44, 36)), Color("#222138"), true, 3); draw_rect(Rect2(p + Vector2(-16, -12), Vector2(32, 4)), Color(accent, .58)); draw_rect(Rect2(p + Vector2(-16, 8), Vector2(32, 2)), Color("#68d7e8", .45))
+		8:
+			_ellipse(p, Vector2(30, 17), Color("#1c3236")); draw_arc(p, 24, 0, TAU, 24, Color(accent, .4), 2); draw_circle(p + Vector2(4, -2), 5, Color(accent, .45))
+		_:
+			draw_circle(p, 26, Color("#171c30")); draw_arc(p, 22, clock * .08 + seed, clock * .08 + seed + 3.4, 32, Color(accent, .5), 2); draw_circle(p, 4, Color(accent, .35))
 
-func _material(color: Color, roughness: float = 0.55, metallic: float = 0.0, glow: float = 0.0) -> StandardMaterial3D:
-	var material := StandardMaterial3D.new()
-	material.albedo_color = color
-	material.roughness = roughness
-	material.metallic = metallic
-	if glow > 0.0:
-		material.emission_enabled = true
-		material.emission = color
-		material.emission_energy_multiplier = glow
-	return material
+func _draw_enemy(e: Dictionary) -> void:
+	var p: Vector2 = e.pos + render_offset + Vector2(0, sin(clock * 5 + float(e.phase)) * 2)
+	var r: float = float(e.radius); var col := Color("#ffffff") if float(e.flash) > 0 else Color(e.color)
+	_ellipse(p + Vector2(0, r * .78), Vector2(r * .85, r * .30), Color(0, 0, 0, .38))
+	if e.boss:
+		draw_arc(p, r + 12 + sin(clock * 4) * 4, clock, clock + 4.7, 48, Color(col, .56), 3)
+		draw_arc(p, r + 24, -clock * .7, -clock * .7 + 4.2, 48, Color(col, .25), 6)
+	var poly := PackedVector2Array([p + Vector2(-r, -r * .35), p + Vector2(-r * .7, -r), p + Vector2(r * .55, -r * .93), p + Vector2(r, -r * .12), p + Vector2(r * .7, r * .8), p + Vector2(-r * .65, r * .85)])
+	draw_colored_polygon(poly, Color("#111a25")); draw_colored_polygon(PackedVector2Array([p + Vector2(-r * .78, -r * .33), p + Vector2(-r * .57, -r * .76), p + Vector2(r * .43, -r * .70), p + Vector2(r * .75, -r * .1), p + Vector2(r * .52, r * .62), p + Vector2(-r * .51, r * .64)]), col)
+	draw_circle(p + Vector2(-r * .28, -r * .06), maxf(2, r * .12), Color("#fff3d4")); draw_circle(p + Vector2(r * .27, -r * .06), maxf(2, r * .12), Color("#fff3d4")); draw_line(p + Vector2(-r * .25, r * .27), p + Vector2(r * .25, r * .27), Color("#421c28"), 2)
+	if e.boss or float(e.hp_now) < float(e.max_hp):
+		var width := 92.0 if not e.boss else 156.0; var y := p.y - r - 12
+		draw_rect(Rect2(p.x - width * .5, y, width, 6), Color("#17202b")); draw_rect(Rect2(p.x - width * .5, y, width * clampf(float(e.hp_now) / float(e.max_hp), 0, 1), 6), col)
 
-func _style(color: Color) -> StyleBoxFlat:
-	var style := StyleBoxFlat.new()
-	style.bg_color = color
-	style.corner_radius_top_left = 5
-	style.corner_radius_top_right = 5
-	style.corner_radius_bottom_left = 5
-	style.corner_radius_bottom_right = 5
-	return style
+func _draw_hero(p: Vector2, accent: Color) -> void:
+	var c: Dictionary = D.hero(hero_id); var tint: Color = c.color; var step := sin(walk_time) * 5 if hero_vel.length() > 5 else 0.0; var bob := absf(sin(walk_time * 2)) * 2 if hero_vel.length() > 5 else sin(clock * 2) * 1.0
+	_ellipse(p + Vector2(0, 25), Vector2(23, 9), Color(0, 0, 0, .38))
+	draw_line(p + Vector2(-9, 15), p + Vector2(-10 - step, 23), Color("#172333"), 7); draw_line(p + Vector2(9, 15), p + Vector2(10 + step, 23), Color("#172333"), 7)
+	draw_arc(p, 34, clock * .5, clock * .5 + 4.1, 32, Color(accent, .54), 2)
+	draw_colored_polygon(PackedVector2Array([p + Vector2(-18, 10 - bob), p + Vector2(-14, -11 - bob), p + Vector2(0, -21 - bob), p + Vector2(15, -10 - bob), p + Vector2(19, 10 - bob)]), Color("#151f2c")); draw_colored_polygon(PackedVector2Array([p + Vector2(-14, 8 - bob), p + Vector2(-10, -9 - bob), p + Vector2(0, -17 - bob), p + Vector2(11, -9 - bob), p + Vector2(14, 8 - bob)]), tint)
+	draw_circle(p + Vector2(0, -2 - bob), 11, Color("#f0c4a0")); draw_rect(Rect2(p + Vector2(-12, -9 - bob), Vector2(24, 7)), Color("#25364a")); draw_rect(Rect2(p + Vector2(-9, -8 - bob), Vector2(18, 4)), Color("#a5e8e7")); draw_circle(p + Vector2(-4, -1 - bob), 1.8, Color("#192432")); draw_circle(p + Vector2(4, -1 - bob), 1.8, Color("#192432"))
+	var d := facing.normalized(); var muzzle := p + d * 27
+	draw_line(p + d * 7, muzzle + d * 13, Color("#17202e"), 8); draw_line(p + d * 8 + Vector2(0, -1), muzzle + d * 12, tint.lightened(.25), 4)
+	if hurt_timer > .15: draw_arc(p, 39, 0, TAU, 40, Color("#ff6178", .7), 3)
 
-func _panel(parent: Control, rect: Rect2) -> Panel:
-	var panel := Panel.new()
-	panel.position = rect.position
-	panel.size = rect.size
-	panel.add_theme_stylebox_override("panel", _style(Color(0.07, 0.095, 0.145, 0.97)))
-	parent.add_child(panel)
-	return panel
+func _draw_pickup(p: Dictionary, accent: Color) -> void:
+	var pos: Vector2 = p.pos + render_offset + Vector2(0, sin(float(p.age) * 5) * 3); var c := Color("#6cf1d2"); var glyph := "•"
+	match str(p.kind):
+		"magnet": c = Color("#72bfff"); glyph = "M"
+		"bomb": c = Color("#ff667d"); glyph = "!"
+		"xp_boost": c = Color("#c390ff"); glyph = "2×"
+		"coin_boost": c = Color("#ffd56d"); glyph = "¢"
+		"heal": c = Color("#82e5a5"); glyph = "+"
+	draw_circle(pos, 14, Color(c, .16)); draw_arc(pos, 11, clock, clock + 4.7, 24, c, 2); draw_circle(pos, 6, c); draw_string(ThemeDB.fallback_font, pos + Vector2(-4, 5), glyph, HORIZONTAL_ALIGNMENT_CENTER, 14, 10, Color("#182437"))
 
-func _label(parent: Node, content: String, size: int, color: Color) -> Label:
-	var label := Label.new()
-	label.text = content
-	label.size = Vector2(420, maxf(32.0, size * 1.8))
-	label.add_theme_font_size_override("font_size", size)
-	label.add_theme_color_override("font_color", color)
-	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	parent.add_child(label)
-	return label
+func _draw_bullet(pos: Vector2, color_value: Variant, radius: float, player: bool) -> void:
+	var c := Color(color_value); draw_circle(pos, radius + 5, Color(c, .18)); draw_circle(pos, radius, c); draw_circle(pos - Vector2(2, 2), maxf(1, radius * .32), Color.WHITE)
 
-func _button(parent: Control, content: String, at: Vector2, dimensions: Vector2, color: Color) -> Button:
-	var button := Button.new()
-	button.text = content
-	button.position = at
-	button.size = dimensions
-	button.custom_minimum_size = dimensions
-	button.add_theme_font_size_override("font_size", 15)
-	button.add_theme_color_override("font_color", Color("#f2f6ff"))
-	button.add_theme_stylebox_override("normal", _style(color.darkened(0.42)))
-	button.add_theme_stylebox_override("hover", _style(color.darkened(0.18)))
-	button.add_theme_stylebox_override("pressed", _style(color))
-	parent.add_child(button)
-	return button
+func _draw_vignette() -> void:
+	for i in range(5):
+		var border := Color(0.02, 0.03, 0.06, .045)
+		draw_rect(Rect2(Vector2(i * 16, i * 16), VIEW - Vector2(i * 32, i * 32)), border, false, 22)
 
-func _clear_children(parent: Node, keep_first: int = 0) -> void:
-	for i in range(parent.get_child_count() - 1, keep_first - 1, -1):
-		parent.get_child(i).queue_free()
+func _ellipse(center: Vector2, radius: Vector2, color: Color) -> void:
+	draw_set_transform(center, 0, radius); draw_circle(Vector2.ZERO, 1, color); draw_set_transform(Vector2.ZERO)
 
-func _clear_run_nodes() -> void:
-	for enemy in enemies:
-		if is_instance_valid(enemy.node): enemy.node.queue_free()
-	for pickup in pickups:
-		if is_instance_valid(pickup.node): pickup.node.queue_free()
-	for effect in effects:
-		if is_instance_valid(effect.node): effect.node.queue_free()
-	enemies.clear()
-	pickups.clear()
-	effects.clear()
-	if overlay != null and is_instance_valid(overlay): overlay.queue_free()
-	overlay = null
+func _panel(parent: Control, rect: Rect2, color: Color) -> PanelContainer:
+	var p := PanelContainer.new(); p.position = rect.position; p.size = rect.size
+	var style := StyleBoxFlat.new(); style.bg_color = color; style.set_corner_radius_all(12); style.set_border_width_all(1); style.border_color = Color("#35465c"); style.shadow_color = Color(0, 0, 0, .3); style.shadow_size = 12; p.add_theme_stylebox_override("panel", style); parent.add_child(p); return p
 
-func _load_save() -> void:
-	if save.load(SAVE_PATH) == OK:
-		coins = int(save.get_value("profile", "coins", 0))
-		unlocked.assign(save.get_value("profile", "unlocked", [0]))
+func _margins(parent: Control, amount: int) -> MarginContainer:
+	var wrap := MarginContainer.new(); wrap.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	for side in ["left", "right", "top", "bottom"]: wrap.add_theme_constant_override("margin_" + side, amount)
+	parent.add_child(wrap); return wrap
+
+func _label(parent: Node, text: String, size: int, color: Color) -> Label:
+	var l := Label.new(); l.text = text; l.add_theme_font_size_override("font_size", size); l.add_theme_color_override("font_color", color); l.mouse_filter = Control.MOUSE_FILTER_IGNORE; return l
+
+func _button(parent: Control, text: String, pos: Vector2, dimensions: Vector2, color: Color) -> Button:
+	var b := Button.new(); b.text = text; b.position = pos; b.size = dimensions; b.custom_minimum_size = dimensions; b.add_theme_font_size_override("font_size", 15); b.add_theme_color_override("font_color", Color("#f3f2e9")); b.add_theme_stylebox_override("normal", _style(color.darkened(.35), 9, Color("#52627a"))); b.add_theme_stylebox_override("hover", _style(color.darkened(.1), 9, color.lightened(.18))); b.add_theme_stylebox_override("pressed", _style(color, 9, color.lightened(.25))); return b
+
+func _style(color: Color, radius: int, border: Color) -> StyleBoxFlat:
+	var s := StyleBoxFlat.new(); s.bg_color = color; s.set_corner_radius_all(radius); s.set_border_width_all(1); s.border_color = border; return s
+
+func _style_bar(bar: ProgressBar, color: Color) -> void:
+	var background := StyleBoxFlat.new(); background.bg_color = Color("#25334a"); background.set_corner_radius_all(6)
+	var fill := StyleBoxFlat.new(); fill.bg_color = color; fill.set_corner_radius_all(6)
+	bar.add_theme_stylebox_override("background", background); bar.add_theme_stylebox_override("fill", fill)
+
+func _clear(node: Node) -> void:
+	for child in node.get_children(): child.queue_free()
+
+func _clear_run() -> void:
+	enemies.clear(); shots.clear(); enemy_shots.clear(); pickups.clear(); particles.clear(); floaters.clear(); weapons.clear()
+
+func _load_profile() -> void:
+	var f := ConfigFile.new()
+	if f.load(SAVE_PATH) == OK:
+		coins = int(f.get_value("profile", "coins", 0)); var saved: Variant = f.get_value("profile", "unlocked", [0]); unlocked.clear()
+		for id in saved: unlocked.append(int(id))
 	if not unlocked.has(0): unlocked.push_front(0)
 
 func _save_profile() -> void:
-	save.set_value("profile", "coins", coins)
-	save.set_value("profile", "unlocked", unlocked)
-	save.save(SAVE_PATH)
+	var f := ConfigFile.new(); f.set_value("profile", "coins", coins); f.set_value("profile", "unlocked", unlocked); f.save(SAVE_PATH)
 
 func _exit_tree() -> void:
 	_save_profile()

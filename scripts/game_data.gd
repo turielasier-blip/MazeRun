@@ -1,62 +1,72 @@
 extends RefCounted
-class_name GameData
+class_name AshfallData
 
-const CHARACTER_NAMES := [
-	"Vanguard", "Ember", "Frost", "Volt", "Warden", "Ranger", "Oracle", "Ravager", "Medic", "Gambler",
-	"Sentinel", "Pyromancer", "Cryomancer", "Stormcaller", "Bulwark", "Deadeye", "Scholar", "Berserker", "Alchemist", "Trickster",
-	"Nomad", "Sunblade", "Duskveil", "Machinist", "Reaper", "Wayfarer", "Runesmith", "Wildheart", "Field Doc", "Fortune",
-	"Ironclad", "Ashborn", "Glacier", "Arcstrider", "Stoneguard", "Longshot", "Sage", "Bloodfang", "Chemist", "Mirage"
-]
-const ARCHETYPES := [
-	{"tag":"Balanced", "color":Color("#56d8c0"), "stats":{"max_hp":0, "damage":0, "attack_speed":0, "move_speed":0, "armor":0, "crit":0, "range":0}},
-	{"tag":"Blaster", "color":Color("#ff815e"), "stats":{"damage":0.24, "max_hp":-8, "attack_speed":-0.08}},
-	{"tag":"Glacier", "color":Color("#75caff"), "stats":{"max_hp":14, "move_speed":-0.12, "armor":1}},
-	{"tag":"Spark", "color":Color("#f2dc68"), "stats":{"attack_speed":0.22, "damage":-0.12}},
-	{"tag":"Bulwark", "color":Color("#b7a0ff"), "stats":{"max_hp":24, "armor":2, "move_speed":-0.16}},
-	{"tag":"Hunter", "color":Color("#8dd777"), "stats":{"range":0.28, "crit":0.08, "max_hp":-6}},
-	{"tag":"Sage", "color":Color("#d9a8ff"), "stats":{"xp_gain":0.25, "damage":-0.1}},
-	{"tag":"Berserk", "color":Color("#ff5d70"), "stats":{"damage":0.32, "max_hp":-16, "move_speed":0.1}},
-	{"tag":"Medic", "color":Color("#67e2a2"), "stats":{"max_hp":12, "regen":0.8, "damage":-0.12}},
-	{"tag":"Fortune", "color":Color("#f6b756"), "stats":{"luck":0.24, "crit":0.05, "max_hp":-4}}
-]
-const WEAPONS := ["Pulse Pistol", "Ember Wand", "Frost Needle", "Arc Repeater", "Guard Axe", "Longshot", "Rune Orb", "Ripper", "Field Kit", "Lucky Coin"]
-const MAPS := [
-	{"name":"Verdant Expanse", "subtitle":"Moss, ancient stone and open sightlines", "color":Color("#24483e"), "accent":Color("#77d99c"), "obstacle":"ruins"},
-	{"name":"Ashen Foundry", "subtitle":"A furnace world of iron and ember", "color":Color("#49302d"), "accent":Color("#ff895c"), "obstacle":"pillars"},
-	{"name":"Glacier Rift", "subtitle":"Blue ice under a shattered sky", "color":Color("#263c57"), "accent":Color("#83d8ff"), "obstacle":"crystals"},
-	{"name":"Neon Undercity", "subtitle":"Rain-soaked streets beneath the grid", "color":Color("#30294c"), "accent":Color("#d279ff"), "obstacle":"blocks"},
-	{"name":"Sunken Temple", "subtitle":"Forgotten halls claimed by the tide", "color":Color("#3d4536"), "accent":Color("#ebce78"), "obstacle":"columns"},
-	{"name":"Void Garden", "subtitle":"A living island adrift in darkness", "color":Color("#342b47"), "accent":Color("#ed79bf"), "obstacle":"spires"}
-]
-const UPGRADE_POOL := [
-	{"name":"Sharpened Edge", "stat":"damage", "amount":0.15, "desc":"Deal 15% more damage"},
-	{"name":"Quick Hands", "stat":"attack_speed", "amount":0.14, "desc":"Attack 14% faster"},
-	{"name":"Fleet Foot", "stat":"move_speed", "amount":0.12, "desc":"Move 12% faster"},
-	{"name":"Vital Core", "stat":"max_hp", "amount":16.0, "desc":"Gain 16 maximum health"},
-	{"name":"Iron Skin", "stat":"armor", "amount":1.0, "desc":"Reduce incoming damage by 1"},
-	{"name":"Keen Eye", "stat":"crit", "amount":0.08, "desc":"Gain 8% critical chance"},
-	{"name":"Long Reach", "stat":"range", "amount":0.14, "desc":"Increase weapon range by 14%"},
-	{"name":"Magnetism", "stat":"magnet", "amount":2.0, "desc":"Collect XP from farther away"},
-	{"name":"Scavenger", "stat":"xp_gain", "amount":0.12, "desc":"Gain 12% more experience"},
-	{"name":"Regeneration", "stat":"regen", "amount":0.5, "desc":"Recover 0.5 health per second"}
-]
-const DROP_CHANCES := {"magnet":0.018, "bomb":0.025, "xp_boost":0.035, "coin_boost":0.04, "heal":0.035}
+const HERO_NAMES := ["Rook", "Vela", "Mica", "Bront", "Nyx", "Sol", "Kestrel", "Morrow", "Pip", "Vex", "Oriel", "Juniper", "Cinder", "Atlas", "Sable", "Flick", "Tamsin", "Kairo", "Moss", "Riven", "Echo", "Bramble", "Iris", "Knox", "Lumen", "Dax", "Wisp", "Orca", "Zed", "Fern", "Quill", "Rhea", "Bolt", "Marlow", "Astra", "Grit", "Nori", "Vale", "Cipher", "Ember"]
+const ROLES := ["Vanguardia", "Médica", "Pistolero", "Ingeniera", "Exploradora", "Demoledora", "Francotiradora", "Guardiana", "Arcanista", "Berserker"]
+const WEAPON_NAMES := ["Filo solar", "Pulso restaurador", "Doble revólver", "Dron centinela", "Kunai espectral", "Mortero de bolsillo", "Rifle de escarcha", "Égida prismática", "Orbe del vacío", "Hacha volcánica"]
+const COLORS := ["#ffb84d", "#62e5cc", "#ff776f", "#72bfff", "#c98aff", "#ff704e", "#9de8ff", "#8de0ab", "#d2a0ff", "#fa5c7d"]
+const WEAPONS := [
+	{"name":"Filo solar", "kind":"slash", "damage":26.0, "cooldown":0.72, "range":106.0, "color":"#ffe26c"},
+	{"name":"Pulso restaurador", "kind":"bolt", "damage":16.0, "cooldown":0.42, "range":470.0, "color":"#67f0d7"},
+	{"name":"Doble revólver", "kind":"fan", "damage":12.0, "cooldown":0.55, "range":530.0, "color":"#ffb575"},
+	{"name":"Dron centinela", "kind":"drone", "damage":14.0, "cooldown":0.78, "range":380.0, "color":"#73c6ff"},
+	{"name":"Kunai espectral", "kind":"pierce", "damage":22.0, "cooldown":0.62, "range":620.0, "color":"#d79cff"},
+	{"name":"Mortero de bolsillo", "kind":"bomb", "damage":38.0, "cooldown":1.1, "range":390.0, "color":"#ff875a"},
+	{"name":"Rifle de escarcha", "kind":"pierce", "damage":30.0, "cooldown":0.84, "range":720.0, "color":"#a9eeff"},
+	{"name":"Égida prismática", "kind":"slash", "damage":20.0, "cooldown":0.9, "range":126.0, "color":"#91ffdc"},
+	{"name":"Orbe del vacío", "kind":"orbit", "damage":18.0, "cooldown":0.58, "range":145.0, "color":"#cd8aff"},
+	{"name":"Hacha volcánica", "kind":"bomb", "damage":42.0, "cooldown":1.25, "range":330.0, "color":"#ff5e57"}]
+const BIOMES := [
+	{"name":"Asfalto urbano", "sub":"Cruces rotos bajo la lluvia", "floor":"#303b4a", "detail":"#546170", "accent":"#74e6d2", "motif":0},
+	{"name":"Bosque mutante", "sub":"Raíces vivas y esporas", "floor":"#263b35", "detail":"#3b5a45", "accent":"#a6ef76", "motif":1},
+	{"name":"Desierto de caos", "sub":"Cañones de vidrio rojo", "floor":"#664536", "detail":"#916747", "accent":"#ffc768", "motif":2},
+	{"name":"Laboratorio IX", "sub":"La alarma nunca se apagó", "floor":"#34444b", "detail":"#506970", "accent":"#65e7f2", "motif":3},
+	{"name":"Ruinas antiguas", "sub":"Piedra hueca, eco profundo", "floor":"#484053", "detail":"#65596c", "accent":"#e5bd7c", "motif":4},
+	{"name":"Nieve perpetua", "sub":"El viento esconde sus pasos", "floor":"#546779", "detail":"#7c98a9", "accent":"#b8f4ff", "motif":5},
+	{"name":"Volcán despierto", "sub":"El suelo respira magma", "floor":"#472d32", "detail":"#744044", "accent":"#ff7850", "motif":6},
+	{"name":"Ciberciudad", "sub":"Neón sobre calles vacías", "floor":"#272641", "detail":"#454365", "accent":"#ee73ed", "motif":7},
+	{"name":"Pantano luminiscente", "sub":"Luces que miran de vuelta", "floor":"#293d43", "detail":"#3b5d57", "accent":"#72f0bc", "motif":8},
+	{"name":"Dimensión del vacío", "sub":"La realidad se deshilacha", "floor":"#272b40", "detail":"#414866", "accent":"#9e9cff", "motif":9}]
+const ENEMIES := [
+	{"name":"Rastreador", "hp":34.0, "speed":85.0, "damage":9.0, "radius":17.0, "color":"#eb6671", "kind":"chase"},
+	{"name":"Corredor", "hp":24.0, "speed":145.0, "damage":8.0, "radius":13.0, "color":"#ffc15e", "kind":"fast"},
+	{"name":"Tirador", "hp":42.0, "speed":42.0, "damage":8.0, "radius":16.0, "color":"#aa8cff", "kind":"ranged"},
+	{"name":"Bruto", "hp":112.0, "speed":34.0, "damage":20.0, "radius":25.0, "color":"#ff865d", "kind":"tank"},
+	{"name":"Acechador", "hp":48.0, "speed":96.0, "damage":12.0, "radius":15.0, "color":"#6fd3ec", "kind":"flank"},
+	{"name":"Explosivo", "hp":30.0, "speed":82.0, "damage":24.0, "radius":16.0, "color":"#ffe66e", "kind":"boom"},
+	{"name":"Invocador", "hp":70.0, "speed":38.0, "damage":10.0, "radius":20.0, "color":"#a6df7b", "kind":"summon"},
+	{"name":"Guardia", "hp":84.0, "speed":53.0, "damage":15.0, "radius":20.0, "color":"#97a9c5", "kind":"chase"}]
+const UPGRADES := [
+	{"name":"Filo calibrado", "desc":"Daño de armas +20%", "stat":"damage", "amount":0.2, "icon":"✦", "color":"#ff816f"},
+	{"name":"Núcleo rápido", "desc":"Cadencia +16%", "stat":"rate", "amount":0.16, "icon":"➤", "color":"#ffca69"},
+	{"name":"Botas de impulso", "desc":"Velocidad +22%", "stat":"speed", "amount":0.22, "icon":"↯", "color":"#76e3cf"},
+	{"name":"Placas de bastión", "desc":"Armadura +2", "stat":"armor", "amount":2.0, "icon":"⬟", "color":"#85c9ff"},
+	{"name":"Corazón extra", "desc":"Vida máxima y actual +25", "stat":"hp", "amount":25.0, "icon":"♥", "color":"#ff7187"},
+	{"name":"Munición perforante", "desc":"Proyectiles atraviesan +1", "stat":"pierce", "amount":1.0, "icon":"➶", "color":"#a99cff"},
+	{"name":"Imán astral", "desc":"Radio de recogida +55%", "stat":"magnet", "amount":0.55, "icon":"◉", "color":"#68e9e2"},
+	{"name":"Guantes de precisión", "desc":"Crítico +8%", "stat":"crit", "amount":0.08, "icon":"✧", "color":"#ffd87b"},
+	{"name":"Regenerador", "desc":"Regenera 1.2 de vida/s", "stat":"regen", "amount":1.2, "icon":"+", "color":"#82e8a7"},
+	{"name":"Cargador ampliado", "desc":"Proyectiles extra +1", "stat":"shots", "amount":1.0, "icon":"◈", "color":"#b7a0ff"}]
+const DROPS := {"magnet":0.012, "bomb":0.015, "xp_boost":0.025, "coin_boost":0.03, "heal":0.028}
+const UPGRADE_WEAPONS := [2,3,4,5,6,7,8,9]
 
-static func character(index: int) -> Dictionary:
-	var archetype: Dictionary = ARCHETYPES[index % ARCHETYPES.size()]
-	var stats: Dictionary = archetype.stats.duplicate(true)
-	var variant := int(index / ARCHETYPES.size())
-	stats["damage"] = float(stats.get("damage", 0.0)) + (variant - 1.5) * 0.035
-	stats["max_hp"] = float(stats.get("max_hp", 0.0)) + (1.5 - variant) * 2.5
-	stats["crit"] = float(stats.get("crit", 0.0)) + variant * 0.012
-	return {"id":index, "name":CHARACTER_NAMES[index], "tag":archetype.tag, "color":archetype.color, "stats":stats, "weapon":WEAPONS[index % WEAPONS.size()], "unlock_cost":0 if index == 0 else 35 + index * 18}
+static func hero(i: int) -> Dictionary:
+	var n := posmod(i, HERO_NAMES.size())
+	var role := n % 10
+	var tier := int(n / 10)
+	var weapon: Dictionary = WEAPONS[role].duplicate(true)
+	weapon.name = "%s's %s" % [HERO_NAMES[n], str(weapon.name)]
+	return {"id":n, "name":HERO_NAMES[n], "role":ROLES[role], "weapon":weapon, "color":Color(COLORS[role]), "hp":float(95 + role * 3 + tier * 4), "speed":float(224 + ((role * 13 + tier * 7) % 46)), "armor":float((role + tier) % 4), "damage":1.0 + float(((role * 7 + tier * 3) % 13) - 6) * 0.035, "crit":0.04 + float((role * 3 + tier) % 7) * 0.01, "cost":0 if n == 0 else 35 + n * 18, "tagline":"%s · firma: %s" % [ROLES[role], weapon.name]}
 
-static func hp_scale(round_number: int, map_index: int) -> float:
-	return 1.0 + (round_number - 1) * 0.17 + map_index * 0.12
-
-static func damage_scale(round_number: int, map_index: int) -> float:
-	return 1.0 + (round_number - 1) * 0.085 + map_index * 0.045
-
-static func boss_scale(round_number: int, map_index: int) -> float:
-	return (4.0 + round_number * 0.48) * (1.0 + map_index * 0.1)
+static func enemy(i: int, wave: int, level: int, boss: bool = false) -> Dictionary:
+	if boss:
+		var scale := 1.0 + float(wave - 1) * 0.20 + float(level - 1) * 0.12
+		return {"name":"HERALDO DE LA GRIETA", "hp":900.0 * scale, "speed":48.0 + minf(38.0, wave * 1.3), "damage":24.0 * scale, "radius":44.0, "color":"#ff668e", "kind":"boss", "boss":true}
+	var e: Dictionary = ENEMIES[posmod(i, ENEMIES.size())].duplicate(true)
+	var scale := 1.0 + float(wave - 1) * 0.13 + float(level - 1) * 0.08
+	e.hp = float(e.hp) * scale
+	e.speed = float(e.speed) * (1.0 + minf(0.65, float(wave - 1) * 0.012))
+	e.damage = float(e.damage) * scale
+	e.boss = false
+	return e
 
