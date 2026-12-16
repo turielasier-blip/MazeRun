@@ -209,18 +209,26 @@ func _build_arena(map_index: int) -> void:
 	floor_mesh.material_override = _material(map.color)
 	floor_mesh.position.y = -0.08
 	arena.add_child(floor_mesh)
-	var grid := MeshInstance3D.new()
-	var grid_mesh := GridMesh.new()
-	grid_mesh.size = Vector2(ARENA * 2.0, ARENA * 2.0)
-	grid_mesh.cell_size = Vector2(2.0, 2.0)
-	grid.mesh = grid_mesh
-	grid.material_override = _material(map.accent.darkened(0.72), 0.78)
-	grid.position.y = -0.055
-	arena.add_child(grid)
+	var grid_material := _material(map.accent.darkened(0.72), 0.78)
+	for line_index in range(-24, 25, 2):
+		var vertical_line := MeshInstance3D.new()
+		var vertical_mesh := BoxMesh.new()
+		vertical_mesh.size = Vector3(0.025, 0.012, ARENA * 2.0)
+		vertical_line.mesh = vertical_mesh
+		vertical_line.position = Vector3(line_index, -0.055, 0)
+		vertical_line.material_override = grid_material
+		arena.add_child(vertical_line)
+		var horizontal_line := MeshInstance3D.new()
+		var horizontal_mesh := BoxMesh.new()
+		horizontal_mesh.size = Vector3(ARENA * 2.0, 0.012, 0.025)
+		horizontal_line.mesh = horizontal_mesh
+		horizontal_line.position = Vector3(0, -0.055, line_index)
+		horizontal_line.material_override = grid_material
+		arena.add_child(horizontal_line)
 	for edge in range(4):
 		var wall := MeshInstance3D.new()
 		var wall_mesh := BoxMesh.new()
-	wall_mesh.size = Vector3(ARENA * 2.0, 1.1, 0.55) if edge < 2 else Vector3(0.55, 1.1, ARENA * 2.0)
+		wall_mesh.size = Vector3(ARENA * 2.0, 1.1, 0.55) if edge < 2 else Vector3(0.55, 1.1, ARENA * 2.0)
 		wall.mesh = wall_mesh
 		wall.position = Vector3(0, 0.35, -ARENA) if edge == 0 else (Vector3(0, 0.35, ARENA) if edge == 1 else (Vector3(-ARENA, 0.35, 0) if edge == 2 else Vector3(ARENA, 0.35, 0)))
 		wall.material_override = _material(map.accent.darkened(0.4), 0.35)
@@ -267,6 +275,7 @@ func _build_hud() -> void:
 	menu_root.add_child(bg)
 	var header := _label(menu_root, "MAZERUN  /  RIFT SURVIVORS", 34, Color("#e9f1ff"))
 	header.position = Vector2(54, 35)
+	header.size = Vector2(680, 54)
 	var sub := _label(menu_root, "A procedural 3D arena survival game", 15, Color("#93a5c4"))
 	sub.position = Vector2(56, 83)
 	coin_label = _label(menu_root, "◈  0", 19, Color("#f5cb6b"))
@@ -286,14 +295,17 @@ func _build_game_hud() -> void:
 	var top := PanelContainer.new()
 	top.position = Vector2(24, 20)
 	top.custom_minimum_size = Vector2(345, 122)
+	top.size = Vector2(345, 122)
 	game_ui.add_child(top)
 	var column := VBoxContainer.new()
 	column.add_theme_constant_override("separation", 7)
 	top.add_child(column)
 	wave_label = _label(column, "ROUND 01     WAVE 01", 18, Color("#edf3ff"))
-	wave_label.custom_minimum_size.x = 310
+	wave_label.size = Vector2(310, 28)
 	status_label = _label(column, "Verdant Expanse  •  Scout", 13, Color("#90a4c5"))
+	status_label.size = Vector2(310, 24)
 	timer_label = _label(column, "00:55", 15, Color("#f3c96d"))
+	timer_label.size = Vector2(310, 26)
 	health_bar = ProgressBar.new()
 	health_bar.custom_minimum_size = Vector2(310, 14)
 	health_bar.show_percentage = false
@@ -310,6 +322,8 @@ func _build_game_hud() -> void:
 	controls.offset_left = -290
 	controls.offset_right = 290
 	controls.offset_top = 20
+	controls.offset_bottom = 44
+	controls.size = Vector2(580, 24)
 	controls.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var pause_button := _button(game_ui, "Ⅱ", Vector2.ZERO, Vector2(68, 54), Color("#354660"))
 	pause_button.anchor_left = 1.0
@@ -317,6 +331,7 @@ func _build_game_hud() -> void:
 	pause_button.offset_left = -92
 	pause_button.offset_right = -24
 	pause_button.offset_top = 20
+	pause_button.offset_bottom = 74
 	pause_button.pressed.connect(_pause_run)
 	pause_button.visible = OS.has_feature("android") or OS.has_feature("ios")
 	touch_stick = Control.new()
@@ -331,6 +346,7 @@ func _build_game_hud() -> void:
 
 func _show_main_menu() -> void:
 	_run_active_set(false)
+	get_node("CanvasLayer/GameHUD").visible = false
 	_clear_children(menu_root, 4)
 	menu_root.visible = true
 	var panel := _panel(menu_root, Rect2(54, 142, 640, 692))
@@ -341,6 +357,7 @@ func _show_main_menu() -> void:
 	var map_select := OptionButton.new()
 	map_select.position = Vector2(25, 87)
 	map_select.custom_minimum_size = Vector2(570, 44)
+	map_select.size = Vector2(570, 44)
 	map_select.add_theme_font_size_override("font_size", 16)
 	for item in Data.MAPS:
 		map_select.add_item(item.name + "  —  " + item.subtitle)
@@ -397,15 +414,14 @@ func _update_character_info() -> void:
 	if selected_info == null or not is_instance_valid(selected_info):
 		return
 	var char_data: Dictionary = Data.character(selected_character)
-	var archetype: Dictionary = Data.ARCHETYPES[selected_character % Data.ARCHETYPES.size()]
-	var s: Dictionary = archetype.stats
+	var s: Dictionary = char_data.stats
 	var unlocked_now := unlocked.has(selected_character)
 	selected_info.text = "%s    /    %s\nSignature: %s\n\nMax health  %s     Damage  %+.0f%%     Attack speed  %+.0f%%\nMove speed  %+.0f%%     Armor  %+.0f     Crit  %+.0f%%     Range  %+.0f%%\n\n%s" % [char_data.name.to_upper(), char_data.tag, char_data.weapon, str(100 + int(s.get("max_hp", 0))), float(s.get("damage", 0)) * 100.0, float(s.get("attack_speed", 0)) * 100.0, float(s.get("move_speed", 0)) * 100.0, float(s.get("armor", 0)), float(s.get("crit", 0)) * 100.0, float(s.get("range", 0)) * 100.0, ("READY TO DEPLOY" if unlocked_now else "LOCKED  •  Cost: %d coins" % char_data.unlock_cost)]
 	selected_info.add_theme_color_override("font_color", char_data.color)
 	if menu_root != null:
 		for i in range(menu_root.get_child_count()):
 			var node: Node = menu_root.get_child(i)
-			if node is PanelContainer and node.position == Vector2(740, 142):
+			if node is Panel and node.position == Vector2(740, 142):
 				for child in node.get_children():
 					if child is Label:
 						child.text = Data.MAPS[selected_map].name.to_upper()
@@ -694,8 +710,10 @@ func _show_upgrade_menu() -> void:
 		card.custom_minimum_size = Vector2(345, 215)
 		var name_label := _label(card, upgrade.name.to_upper(), 18, Color("#78e0c8"))
 		name_label.position = Vector2(20, 20)
+		name_label.size = Vector2(300, 36)
 		var desc := _label(card, upgrade.desc, 14, Color("#bfcee2"))
 		desc.position = Vector2(20, 70)
+		desc.size = Vector2(300, 55)
 		var apply := _button(card, "TAKE UPGRADE", Vector2(18, 142), Vector2(300, 50), Color("#385b66"))
 		apply.pressed.connect(func(): _apply_upgrade(upgrade); overlay.queue_free(); overlay = null)
 	_run_active_set(false)
@@ -816,6 +834,7 @@ func _show_toast(message: String) -> void:
 	toast.offset_left = -260
 	toast.offset_right = 260
 	toast.offset_top = 115
+	toast.offset_bottom = 149
 	toast.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	toast.add_theme_color_override("font_shadow_color", Color.BLACK)
 	toast.add_theme_constant_override("shadow_offset_x", 2)
@@ -853,6 +872,7 @@ func _panel(parent: Control, rect: Rect2) -> Panel:
 func _label(parent: Node, content: String, size: int, color: Color) -> Label:
 	var label := Label.new()
 	label.text = content
+	label.size = Vector2(420, maxf(32.0, size * 1.8))
 	label.add_theme_font_size_override("font_size", size)
 	label.add_theme_color_override("font_color", color)
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -863,6 +883,7 @@ func _button(parent: Control, content: String, at: Vector2, dimensions: Vector2,
 	var button := Button.new()
 	button.text = content
 	button.position = at
+	button.size = dimensions
 	button.custom_minimum_size = dimensions
 	button.add_theme_font_size_override("font_size", 15)
 	button.add_theme_color_override("font_color", Color("#f2f6ff"))
