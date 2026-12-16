@@ -11,6 +11,7 @@
 
 ## Validación y entrega
 - Godot 4.7.2: escaneo headless del editor y arranque headless de 20 frames sin errores de GDScript.
+- La revisión interactiva quedó pendiente: la instancia del editor abierta conservaba una versión antigua en memoria y no se pudo refrescar desde Computer Use.
 - El ZIP autónomo se regenera tras validar; conserva assets opcionales para no perder arte existente.
 
 ## Archivos
