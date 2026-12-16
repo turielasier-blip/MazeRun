@@ -44,7 +44,12 @@ const DROP_CHANCES := {"magnet":0.018, "bomb":0.025, "xp_boost":0.035, "coin_boo
 
 static func character(index: int) -> Dictionary:
 	var archetype: Dictionary = ARCHETYPES[index % ARCHETYPES.size()]
-	return {"id":index, "name":CHARACTER_NAMES[index], "tag":archetype.tag, "color":archetype.color, "stats":archetype.stats.duplicate(true), "weapon":WEAPONS[index % WEAPONS.size()], "unlock_cost":0 if index == 0 else 35 + index * 18}
+	var stats: Dictionary = archetype.stats.duplicate(true)
+	var variant := int(index / ARCHETYPES.size())
+	stats["damage"] = float(stats.get("damage", 0.0)) + (variant - 1.5) * 0.035
+	stats["max_hp"] = float(stats.get("max_hp", 0.0)) + (1.5 - variant) * 2.5
+	stats["crit"] = float(stats.get("crit", 0.0)) + variant * 0.012
+	return {"id":index, "name":CHARACTER_NAMES[index], "tag":archetype.tag, "color":archetype.color, "stats":stats, "weapon":WEAPONS[index % WEAPONS.size()], "unlock_cost":0 if index == 0 else 35 + index * 18}
 
 static func hp_scale(round_number: int, map_index: int) -> float:
 	return 1.0 + (round_number - 1) * 0.17 + map_index * 0.12
