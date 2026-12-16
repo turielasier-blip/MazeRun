@@ -1,0 +1,6 @@
+.godot/
+*.log
+user://
+.playtest_project/
+verify_project_tmp.*
+
